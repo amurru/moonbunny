@@ -7,9 +7,10 @@ This document provides detailed code style guidelines for moonbunny development.
 - **No comments**: Add comments only when requested by user
 - **Idiomatic Go**: Follow Go best practices and conventions
 - **Performance-First**: Prioritize performance for gRPC and Lua operations
-- **Security-Minded**: Always consider security implications
+- **Security-Minded**: Always consider security implications (full Lua access)
 - **Minimal Dependencies**: Only use necessary dependencies
 - **Context Awareness**: Use Go context for cancellation and timeouts
+- **Embedded Configuration**: Use xiaotu tool for config management
 
 ## Import Organization
 
@@ -157,20 +158,42 @@ func (s *Server) LoadScript(ctx context.Context, req *pb.LoadScriptRequest) (*pb
 func (e *LuaEngine) RegisterSystemModule() {
     mod := L.SetFuncs(L.NewTable(), map[string]lua.LGFunction{
         "get_env":        getEnv,
+        "set_env":        setEnv,
         "execute":         executeCommand,
+        "remove_file":     removeFile,
+        "rename_file":     renameFile,
     })
     L.SetField(mod, "version", lua.LString("1.0.0"))
+    L.SetGlobal("system", mod)
 }
 
-// Lua function signature
-func getEnv(L *lua.LState) int {
-    varName := L.CheckString(1)
-    value := os.Getenv(varName)
-    L.Push(lua.LString(value))
+// Lua function signature (full system access)
+func executeCommand(L *lua.LState) int {
+    cmd := L.CheckString(1)
+    output, err := exec.Command("sh", "-c", cmd).CombinedOutput()
+    if err != nil {
+        L.Push(lua.LNil)
+        L.Push(lua.LString(err.Error()))
+        return 2
+    }
+    L.Push(lua.LString(string(output)))
     return 1
 }
 
-// Execute Lua code safely
+// Remove file (full system access)
+func removeFile(L *lua.LState) int {
+    path := L.CheckString(1)
+    err := os.Remove(path)
+    if err != nil {
+        L.Push(lua.LFalse)
+        L.Push(lua.LString(err.Error()))
+        return 2
+    }
+    L.Push(lua.LTrue)
+    return 1
+}
+
+// Execute Lua code
 if err := L.DoString(code); err != nil {
     if luaErr, ok := err.(*lua.ApiError); ok {
         return nil, fmt.Errorf("Lua error at %s: %v", luaErr.Where(), luaErr)
@@ -184,6 +207,7 @@ if err := L.DoString(code); err != nil {
 - Return number of results pushed
 - Use `PCall` for protected calls
 - Handle Lua-specific errors
+- **WARNING**: Full system access - no sandbox restrictions
 
 ## Concurrency
 
@@ -288,6 +312,64 @@ func DefaultConfig() *Config {
 - Validate configuration on load
 - Document all configuration options
 
+### Embedded Binary Configuration
+
+```go
+// Read embedded config from binary EOF
+func ReadEmbeddedConfig(binaryPath string) (*Config, error) {
+    file, err := os.Open(binaryPath)
+    if err != nil {
+        return nil, err
+    }
+    defer file.Close()
+
+    const configSize = 523
+    info, err := file.Stat()
+    if err != nil {
+        return nil, err
+    }
+
+    offset := info.Size() - int64(configSize)
+    if offset < 0 {
+        return nil, fmt.Errorf("binary too small for embedded config")
+    }
+
+    _, err = file.Seek(offset, 0)
+    if err != nil {
+        return nil, err
+    }
+
+    buf := make([]byte, configSize)
+    if _, err := io.ReadFull(file, buf); err != nil {
+        return nil, err
+    }
+
+    return ParseMBXC(buf)
+}
+
+// Write embedded config to binary
+func WriteEmbeddedConfig(binaryPath string, config *Config) error {
+    data, err := PackMBXC(config)
+    if err != nil {
+        return err
+    }
+
+    file, err := os.OpenFile(binaryPath, os.O_APPEND|os.O_WRONLY, 0644)
+    if err != nil {
+        return err
+    }
+    defer file.Close()
+
+    _, err = file.Write(data)
+    return err
+}
+```
+
+- Read last 523 bytes from binary EOF
+- Validate MBXC magic header ("MBXC")
+- Verify CRC32 checksum
+- Append-only (never modify executable section)
+
 ## Logging
 
 ```go
@@ -309,6 +391,66 @@ logger.Error("script execution failed",
 - Include context in log messages
 - Log at appropriate levels (debug, info, error)
 - Avoid logging sensitive information
+
+### Remote UDP Logging
+
+```go
+// Remote UDP logger (fire-and-forget)
+type RemoteLogger struct {
+    conn       *net.UDPConn
+    endpoint   string
+    buffer     chan *LogEntry
+    bufferSize int
+}
+
+// Non-blocking log (fire-and-forget)
+func (l *RemoteLogger) Log(level string, msg string, fields map[string]interface{}) {
+    entry := &LogEntry{
+        Level:     level,
+        Message:   msg,
+        Fields:    fields,
+        Timestamp: time.Now().Unix(),
+    }
+
+    select {
+    case l.buffer <- entry:
+    default:
+        // Buffer full, silently drop
+    }
+}
+
+// Async flush goroutine
+func (l *RemoteLogger) startFlusher() {
+    ticker := time.NewTicker(1 * time.Second)
+    defer ticker.Stop()
+
+    for {
+        select {
+        case entry := <-l.buffer:
+            l.send(entry)
+        case <-ticker.C:
+            for len(l.buffer) > 0 {
+                entry := <-l.buffer
+                l.send(entry)
+            }
+        }
+    }
+}
+
+// Send log entry (silent drop on failure)
+func (l *RemoteLogger) send(entry *LogEntry) {
+    data, _ := json.Marshal(entry)
+    _, err := l.conn.Write(data)
+    if err != nil {
+        // Silent drop - never block application
+    }
+}
+```
+
+- Use UDP for fire-and-forget logging
+- Small buffer (100 entries, ~15-20KB RAM)
+- Silent drop on failures (never block application)
+- Compact JSON format for efficient transmission
 
 ## Security Considerations
 
@@ -334,10 +476,11 @@ L.SetContext(ctx)
 ```
 
 - Always validate and sanitize inputs
-- Use sandbox for Lua execution
+- **WARNING**: No Lua sandbox - full system access enabled
 - Set timeouts for all operations
 - Never expose internal state through logs
 - Validate certificates for mTLS
+- Only load trusted Lua scripts
 
 ## Performance Guidelines
 

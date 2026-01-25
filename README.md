@@ -8,12 +8,13 @@ Moonbunny is an intelligence security spearhead tool built in Go that combines L
 
 ## Features
 
-- **🔥 Lua Script Engine**: Embedded gopher-lua VM with sandboxed execution
+- **🔥 Lua Script Engine**: Embedded gopher-lua VM with full system access
 - **⚡ High-Performance gRPC API**: Binary protocol for script management and execution
 - **🤖 AI Agent Control**: MCP interface for AI-powered security operations
-- **🔐 Security-First**: mTLS authentication, Lua sandboxing, resource limits
+- **🔐 Security-First**: mTLS authentication, configurable security
 - **🔄 Async Execution**: Long-running scripts with polling and streaming support
-- **📊 Real-time Monitoring**: Built-in metrics and structured logging
+- **📊 Remote Logging**: UDP-based logging to remote admin endpoint
+- **📦 Embedded Configuration**: Self-contained binary with embedded config (via xiaotu)
 
 ## Quick Start
 
@@ -36,70 +37,92 @@ go mod download
 # Generate protobuf definitions
 make protogen
 
-# Build the application
+# Build the applications
 go build -o bin/moonbunny ./cmd/moonbunny
+go build -o bin/xiaotu ./cmd/xiaotu
 ```
 
 ### Configuration
 
-Create a `config.yaml` file (see [Configuration](#configuration) for details):
+Moonbunny uses embedded binary configuration via the **xiaotu** tool. Configuration is packed into the binary itself (523 bytes at EOF), eliminating the need for external config files on remote machines.
 
-```yaml
-server:
-  name: moonbunny
-  environment: development
+#### Using xiaotu to Configure
 
-grpc:
-  port: 50051
-  host: 0.0.0.0
-  max_recv_msg_size: 4194304
-  max_send_msg_size: 4194304
+```bash
+# Interactive configuration
+./bin/xiaotu configure
 
-mcp:
-  port: 50052
-  host: 0.0.0.0
-  sse_path: /sse
+# Set specific values
+./bin/xiaotu set grpc.port 50051
+./bin/xiaotu set mcp.port 50052
+./bin/xiaotu set lua.max_memory_mb 512
 
-lua:
-  script_paths:
-    - ./scripts
-  allowed_modules:
-    - base
-    - table
-    - string
-    - math
-    - system
-    - network
-  max_memory_mb: 512
-  timeout_seconds: 300
-  sandbox_enabled: true
+# Show current configuration
+./bin/xiaotu show
 
-auth:
-  mtls:
-    enabled: true
-    cert_file: ./certs/server.crt
-    key_file: ./certs/server.key
-    ca_cert_file: ./certs/ca.crt
-    client_ca_paths:
-      - ./certs/clients
+# Validate configuration
+./bin/xiaotu validate
 
-logging:
-  level: info
-  format: json
-  output: stdout
+# Pack configuration into binary
+./bin/xiaotu pack ./bin/moonbunny
+```
+
+#### Configuration Structure
+
+```json
+{
+  "server": {
+    "name": "moonbunny",
+    "environment": "production"
+  },
+  "grpc": {
+    "port": 50051,
+    "host": "0.0.0.0",
+    "max_recv_msg_size": 4194304,
+    "max_send_msg_size": 4194304
+  },
+  "mcp": {
+    "port": 50052,
+    "host": "0.0.0.0",
+    "sse_path": "/sse"
+  },
+  "lua": {
+    "script_paths": ["./scripts"],
+    "max_memory_mb": 512,
+    "timeout_seconds": 300
+  },
+  "auth": {
+    "mtls": {
+      "enabled": true,
+      "cert_file": "./certs/server.crt",
+      "key_file": "./certs/server.key",
+      "ca_cert_file": "./certs/ca.crt",
+      "client_ca_paths": ["./certs/clients"]
+    }
+  },
+  "logging": {
+    "remote_enabled": true,
+    "remote_endpoint": "udp://admin.example.com:5140",
+    "level": "info",
+    "format": "json"
+  }
+}
 ```
 
 ### Running
 
 ```bash
-# With default config
+# Run with embedded configuration
 ./bin/moonbunny
 
-# With custom config
-./bin/moonbunny -config /path/to/config.yaml
+# Run with version check
+./bin/moonbunny -version
 
 # Generate sample certificates
 ./bin/moonbunny -gen-cert
+
+# Check configuration
+./bin/xiaotu validate
 ```
 
 Moonbunny will start two servers:
@@ -134,10 +157,10 @@ Moonbunny will start two servers:
 │  │           Data Layer                        │    │
 │  │  ┌──────────┐  ┌──────────┐  ┌──────────┐│    │
 │  │  │Script    │  │Job       │  │Config    ││    │
-│  │  │Registry  │  │Store     │  │Manager   ││    │
+│  │  │Registry  │  │Store     │  │(Embedded) ││    │
 │  │  └──────────┘  └──────────┘  └──────────┘│    │
 │  └─────────────────────────────────────────────────────┘    │
-│                                                       │
+│                                                               │
 └───────────────────────────────────────────────────────────────┘
 ```
 
@@ -153,6 +176,13 @@ Moonbunny will start two servers:
 - **tools/call**: Execute Lua functions from AI agents
 - **resources/list**: List available resources
 - **prompts/list**: Access pre-built instruction templates
+
+#### xiaotu Tool
+- **configure**: Interactive configuration management
+- **show**: Display current configuration
+- **validate**: Validate configuration syntax
+- **set**: Set specific configuration values
+- **pack**: Pack configuration into binary
 
 ## Usage Examples
 
@@ -307,45 +337,27 @@ _G.generate_report = generate_report
 --]]
 ```
 
-### Async Execution Example
+### Configuring with xiaotu
 
-```go
-// Start long-running job
-job, err := execClient.Execute(context.Background(), &pb.ExecuteRequest{
-    ScriptName: "security",
-    Code:       `deep_scan("192.168.1.0/24")`,
-})
+```bash
+# Interactive configuration
+./bin/xiaotu configure
 
-// Poll for status
-jobId := job.JobId
-for {
-    status, err := execClient.GetJobStatus(context.Background(), &pb.JobStatusRequest{
-        JobId: jobId,
-    })
-    if err != nil {
-        break
-    }
-    
-    fmt.Printf("Job progress: %.1f%%\n", status.Progress * 100)
-    
-    if status.Status == "completed" {
-        fmt.Printf("Result: %s\n", status.Result)
-        break
-    }
-    
-    time.Sleep(5 * time.Second)
-}
+# Set specific values
+./bin/xiaotu set grpc.port 50051
+./bin/xiaotu set logging.remote_endpoint "udp://admin.example.com:5140"
+./bin/xiaotu set lua.max_memory_mb 1024
+
+# View configuration
+./bin/xiaotu show
+
+# Validate and pack
+./bin/xiaotu validate && ./bin/xiaotu pack ./bin/moonbunny
 ```
 
 ## Configuration
 
-### Environment Variables
-
-- `MOONBUNNY_CONFIG_PATH`: Path to configuration file
-- `MOONBUNNY_CERT_DIR`: Directory containing certificates
-- `MOONBUNNY_LOG_LEVEL`: Override log level (debug, info, warn, error)
-
-### Configuration Options
+### Configuration Fields
 
 | Section | Option | Type | Default | Description |
 |---------|--------|------|---------|-------------|
@@ -361,22 +373,40 @@ for {
 | | `sse_path` | string | /sse | SSE endpoint path |
 | | `cors_origins` | []string | ["*"] | CORS allowed origins |
 | `lua` | `script_paths` | []string | ["./scripts"] | Script search paths |
-| | `allowed_modules` | []string | [base, table, string, math, system, network] | Permitted Lua modules |
 | | `max_memory_mb` | int | 512 | Maximum memory per script |
 | | `timeout_seconds` | int | 300 | Script timeout |
-| | `sandbox_enabled` | bool | true | Enable Lua sandbox |
 | `auth.mtls` | `enabled` | bool | true | Enable mTLS authentication |
 | | `cert_file` | string | ./certs/server.crt | Server certificate |
 | | `key_file` | string | ./certs/server.key | Server private key |
 | | `ca_cert_file` | string | ./certs/ca.crt | CA certificate |
 | | `client_ca_paths` | []string | ["./certs/clients"] | Client CA directories |
-| `jobs` | `workers` | int | 4 | Number of worker processes |
-| | `queue_size` | int | 100 | Job queue size |
-| | `persist_to_disk` | bool | false | Persist jobs to disk |
-| | `storage_path` | string | ./data/jobs | Job storage path |
-| `logging` | `level` | string | info | Log level |
+| `logging` | `remote_enabled` | bool | true | Enable remote UDP logging |
+| | `remote_endpoint` | string | - | UDP endpoint (host:port) |
+| | `level` | string | info | Log level |
 | | `format` | string | json | Log format (json, text) |
-| | `output` | string | stdout | Log output (stdout, stderr, file) |
+
+### Binary Format (MBXC)
+
+Moonbunny uses the MBXC (MoonBunny eXtended Config) format for embedded configuration:
+
+```
+[Offset 0-3]:   Magic header: "MBXC" (4 bytes)
+[Offset 4-5]:   Version: 0x0001 (2 bytes)
+[Offset 6-9]:   Config length: size of config data (4 bytes)
+[Offset 10-n]: Config data: JSON/YAML config (variable)
+[Offset n-n+3]: CRC32 checksum (4 bytes)
+Total: 523 bytes maximum
+```
+
+### Error Codes
+
+When moonbunny starts without or with invalid configuration, it exits with:
+
+- **Error code 1**: No embedded configuration found
+- **Error code 2**: Invalid configuration format
+- **Error code 3**: Corrupted checksum
+
+Use `xiaotu validate` and `xiaotu pack` to fix configuration issues.
 
 ## Security
 
@@ -389,15 +419,22 @@ Moonbunny uses mutual TLS (mTLS) for authentication:
 3. **Certificate Validation**: Verifies signature, expiration, and CRL
 4. **Whitelist**: Only approved clients can connect
 
-### Sandboxing
+### Full Lua Access
 
-Lua scripts run in a sandboxed environment with restrictions:
+⚠️ **Important**: Moonbunny provides full system access to Lua scripts (no sandbox):
 
-- **Module Whitelisting**: Only specified modules are available
-- **Memory Limits**: Configurable memory usage caps
-- **Execution Timeout**: Prevents infinite loops
-- **Restricted I/O**: Limited file system access
-- **Resource Quotas**: CPU, memory, and concurrent execution limits
+- **System Commands**: `os.execute()` - Execute any shell command
+- **File I/O**: `io.open()`, `io.write()` - Read/write any file
+- **File Operations**: `os.remove()`, `os.rename()` - Delete/rename files
+- **Network Access**: Full network operations (HTTP, TCP, UDP)
+- **Environment Access**: `os.getenv()`, `os.setenv()` - Access environment variables
+
+**Security Implications**:
+- Only load trusted Lua scripts
+- Validate all scripts before deployment
+- Use certificate-based access control (mTLS)
+- Review scripts thoroughly before loading
+- Consider script validation tools
 
 ### Security Best Practices
 
@@ -405,7 +442,8 @@ Lua scripts run in a sandboxed environment with restrictions:
 2. **Network Security**: Use firewalls to restrict access to Moonbunny ports
 3. **Script Validation**: Review Lua scripts before loading in production
 4. **Resource Monitoring**: Set appropriate limits for your environment
-5. **Audit Logging**: Enable comprehensive logging for security events
+5. **Remote Logging**: Enable remote UDP logging for security monitoring
+6. **Access Control**: Use mTLS with certificate whitelisting
 
 ## API Reference
 
@@ -474,8 +512,8 @@ go mod download
 # Generate protobuf code
 make protogen
 
-# Build application
-go build -o bin/moonbunny ./cmd/moonbunny
+# Build applications
+make build
 
 # Run tests
 make test
@@ -491,20 +529,21 @@ make fmt
 
 ```
 moonbunny/
-├── cmd/moonbunny/              # Application entry point
+├── cmd/
+│   ├── moonbunny/              # Moonbunny binary entry point
+│   └── xiaotu/                 # xiaotu config tool entry point
 ├── pkg/
 │   ├── lua/                    # Lua engine and scripting
 │   ├── grpc/                   # gRPC services
 │   ├── mcp/                    # MCP protocol implementation
 │   ├── auth/                   # Authentication
 │   ├── jobs/                   # Job scheduling
-│   ├── config/                 # Configuration
-│   └── util/                   # Utilities (logging, metrics)
-├── proto/                     # Protocol definitions
-├── scripts/                   # Lua scripts
-├── config/                    # Configuration files
-├── certs/                     # Certificates
-└── docs/                      # Documentation
+│   ├── config/                 # Embedded configuration
+│   └── remote/                 # Remote UDP logging
+├── proto/                      # Protocol definitions
+├── scripts/                    # Lua scripts
+├── certs/                      # Certificates
+└── docs/                       # Documentation
 ```
 
 ### Contributing
@@ -538,6 +577,28 @@ make bench
 
 ## Monitoring
 
+### Remote Logging
+
+Moonbunny uses UDP-based remote logging:
+
+- **Protocol**: Fire-and-forget UDP (no blocking)
+- **Buffer**: 100 entries, ~15-20KB RAM
+- **Format**: Compact JSON
+- **Failure Handling**: Silent drop (never blocks application)
+
+Log entry format:
+```json
+{
+  "level": "info",
+  "timestamp": 1705752000,
+  "service": "grpc",
+  "method": "ScriptService.LoadScript",
+  "duration_ms": 123,
+  "script": "security.lua",
+  "status": "success"
+}
+```
+
 ### Metrics
 
 Moonbunny exposes metrics at the `/metrics` endpoint (when configured with monitoring):
@@ -548,22 +609,6 @@ Moonbunny exposes metrics at the `/metrics` endpoint (when configured with monit
 - `moonbunny_jobs_pending`: Pending job count
 - `moonbunny_jobs_active`: Active job count
 - `moonbunny_errors_total`: Total error count
-
-### Logging
-
-Structured logging is supported with JSON format:
-
-```json
-{
-  "level": "info",
-  "timestamp": "2024-01-20T10:00:00Z",
-  "service": "grpc",
-  "method": "ScriptService.LoadScript",
-  "duration": 123.456,
-  "script": "security.lua",
-  "status": "success"
-}
-```
 
 ## Troubleshooting
 
@@ -589,13 +634,25 @@ openssl x509 -in certs/ca.crt -text
 openssl x509 -enddate -noout -in certs/server.crt
 ```
 
+#### Configuration Errors
+```bash
+# Check embedded configuration
+./bin/xiaotu show
+
+# Validate configuration
+./bin/xiaotu validate
+
+# Re-pack configuration
+./bin/xiaotu pack ./bin/moonbunny
+```
+
 #### Lua Script Errors
 ```bash
 # Check script syntax
-moonbunny -check-script ./scripts/my_script.lua
+lua -e "dofile('./scripts/my_script.lua')"
 
-# Enable debug logging
-MOONBUNNY_LOG_LEVEL=debug ./bin/moonbunny
+# Enable debug logging (requires remote endpoint configured)
+./bin/moonbunny
 ```
 
 #### Resource Exhaustion
@@ -611,13 +668,65 @@ curl -k https://localhost:50051/moonbunny.StatusService/GetStatus
 
 ```bash
 # Generate debug information
-./bin/moonbunny -debug
+./bin/moonbunny -version
 
 # Export configuration
-./bin/moonbunny -dump-config
+./bin/xiaotu show
 
 # Health check
 curl -k https://localhost:50051/moonbunny.StatusService/GetStatus
+```
+
+## xiaotu Tool Reference
+
+### Commands
+
+```bash
+# Interactive configuration
+./bin/xiaotu configure
+
+# Set specific value
+./bin/xiaotu set <section>.<key> <value>
+./bin/xiaotu set grpc.port 50051
+
+# Get specific value
+./bin/xiaotu get <section>.<key>
+./bin/xiaotu get logging.remote_endpoint
+
+# Show all configuration
+./bin/xiaotu show
+
+# Validate configuration
+./bin/xiaotu validate
+
+# Pack configuration into binary
+./bin/xiaotu pack <binary-path>
+./bin/xiaotu pack ./bin/moonbunny
+
+# Display help
+./bin/xiaotu --help
+```
+
+### Examples
+
+```bash
+# Configure for remote deployment
+./bin/xiaotu configure
+> Set environment: production
+> Set gRPC port: 50051
+> Set MCP port: 50052
+> Set remote logging endpoint: udp://admin.example.com:5140
+> Set max memory: 1024
+
+# Quick setup
+./bin/xiaotu set server.name "prod-moonbunny"
+./bin/xiaotu set grpc.port 50051
+./bin/xiaotu set logging.remote_endpoint "udp://logs.example.com:5140"
+./bin/xiaotu validate && ./bin/xiaotu pack ./bin/moonbunny
+
+# Deploy to remote server
+scp ./bin/moonbunny user@remote-server:/usr/local/bin/
+ssh user@remote-server "moonbunny"
 ```
 
 ## License

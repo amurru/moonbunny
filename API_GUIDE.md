@@ -470,6 +470,216 @@ func (b *LuaMCPBridge) translateLuaError(err error) error {
 }
 ```
 
+## xiaotu API
+
+### Configuration Management
+
+```go
+// Config store for xiaotu
+type ConfigStore struct {
+    data map[string]interface{}
+    mu   sync.RWMutex
+}
+
+// Set configuration value
+func (c *ConfigStore) Set(key string, value interface{}) error {
+    c.mu.Lock()
+    defer c.mu.Unlock()
+    
+    // Validate key format (section.field)
+    parts := strings.Split(key, ".")
+    if len(parts) != 2 {
+        return fmt.Errorf("invalid key format: %s (expected: section.field)", key)
+    }
+    
+    section, field := parts[0], parts[1]
+    if _, ok := c.data[section]; !ok {
+        c.data[section] = make(map[string]interface{})
+    }
+    
+    c.data[section].(map[string]interface{})[field] = value
+    return nil
+}
+
+// Get configuration value
+func (c *ConfigStore) Get(key string) (interface{}, error) {
+    c.mu.RLock()
+    defer c.mu.RUnlock()
+    
+    parts := strings.Split(key, ".")
+    if len(parts) != 2 {
+        return nil, fmt.Errorf("invalid key format: %s", key)
+    }
+    
+    section, field := parts[0], parts[1]
+    if sectionData, ok := c.data[section]; ok {
+        if val, ok := sectionData.(map[string]interface{})[field]; ok {
+            return val, nil
+        }
+    }
+    
+    return nil, fmt.Errorf("key not found: %s", key)
+}
+
+// Pack configuration to MBXC format
+func (c *ConfigStore) PackMBXC() ([]byte, error) {
+    // Serialize to JSON
+    data, err := json.Marshal(c.data)
+    if err != nil {
+        return nil, err
+    }
+    
+    // Calculate CRC32
+    checksum := crc32.ChecksumIEEE(data)
+    
+    // Build MBXC format
+    buf := new(bytes.Buffer)
+    buf.WriteString("MBXC") // Magic header
+    binary.Write(buf, binary.BigEndian, uint16(0x0001)) // Version
+    binary.Write(buf, binary.BigEndian, uint32(len(data))) // Config length
+    buf.Write(data) // Config data
+    binary.Write(buf, binary.BigEndian, checksum) // CRC32
+    
+    return buf.Bytes(), nil
+}
+
+// Unpack configuration from MBXC format
+func UnpackMBXC(data []byte) (*ConfigStore, error) {
+    if len(data) > 523 {
+        return nil, fmt.Errorf("config too large: %d bytes (max 523)", len(data))
+    }
+    
+    // Read magic header
+    magic := string(data[0:4])
+    if magic != "MBXC" {
+        return nil, fmt.Errorf("invalid magic header: %s", magic)
+    }
+    
+    // Read version
+    version := binary.BigEndian.Uint16(data[4:6])
+    if version != 0x0001 {
+        return nil, fmt.Errorf("unsupported version: %d", version)
+    }
+    
+    // Read config length
+    configLen := binary.BigEndian.Uint32(data[6:10])
+    
+    // Read config data
+    configData := data[10 : 10+configLen]
+    
+    // Read and verify CRC32
+    checksum := binary.BigEndian.Uint32(data[10+configLen : 10+configLen+4])
+    computed := crc32.ChecksumIEEE(configData)
+    if checksum != computed {
+        return nil, fmt.Errorf("CRC32 mismatch: expected %d, got %d", computed, checksum)
+    }
+    
+    // Parse JSON
+    var store ConfigStore
+    if err := json.Unmarshal(configData, &store.data); err != nil {
+        return nil, err
+    }
+    
+    return &store, nil
+}
+```
+
+### Binary Operations
+
+```go
+// Write config to binary file
+func WriteConfigToBinary(binaryPath string, config *ConfigStore) error {
+    // Pack config
+    packed, err := config.PackMBXC()
+    if err != nil {
+        return err
+    }
+    
+    // Append to binary
+    file, err := os.OpenFile(binaryPath, os.O_APPEND|os.O_WRONLY, 0644)
+    if err != nil {
+        return err
+    }
+    defer file.Close()
+    
+    _, err = file.Write(packed)
+    return err
+}
+
+// Read config from binary file
+func ReadConfigFromBinary(binaryPath string) (*ConfigStore, error) {
+    file, err := os.Open(binaryPath)
+    if err != nil {
+        return nil, err
+    }
+    defer file.Close()
+    
+    info, err := file.Stat()
+    if err != nil {
+        return nil, err
+    }
+    
+    const configSize = 523
+    offset := info.Size() - int64(configSize)
+    if offset < 0 {
+        return nil, fmt.Errorf("binary too small for embedded config")
+    }
+    
+    _, err = file.Seek(offset, 0)
+    if err != nil {
+        return nil, err
+    }
+    
+    buf := make([]byte, configSize)
+    if _, err := io.ReadFull(file, buf); err != nil {
+        return nil, err
+    }
+    
+    return UnpackMBXC(buf)
+}
+```
+
+### Validation
+
+```go
+// Validate configuration
+func ValidateConfig(config *Config) error {
+    // Validate gRPC config
+    if config.GRPC.Port < 1 || config.GRPC.Port > 65535 {
+        return fmt.Errorf("invalid gRPC port: %d", config.GRPC.Port)
+    }
+    
+    // Validate MCP config
+    if config.MCP.Port < 1 || config.MCP.Port > 65535 {
+        return fmt.Errorf("invalid MCP port: %d", config.MCP.Port)
+    }
+    
+    // Validate remote logging
+    if config.Logging.RemoteEnabled {
+        if config.Logging.RemoteEndpoint == "" {
+            return fmt.Errorf("remote logging enabled but no endpoint specified")
+        }
+        
+        // Parse UDP endpoint
+        if !strings.HasPrefix(config.Logging.RemoteEndpoint, "udp://") {
+            return fmt.Errorf("remote endpoint must start with udp://")
+        }
+    }
+    
+    // Validate mTLS
+    if config.Auth.MTLS.Enabled {
+        if config.Auth.MTLS.CertFile == "" {
+            return fmt.Errorf("mTLS enabled but no cert file specified")
+        }
+        if config.Auth.MTLS.KeyFile == "" {
+            return fmt.Errorf("mTLS enabled but no key file specified")
+        }
+    }
+    
+    return nil
+}
+```
+
 ## API Versioning
 
 ### Semantic Versioning

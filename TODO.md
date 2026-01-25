@@ -5,32 +5,173 @@ This document tracks features to implement and their subtasks. Mark items as don
 ## Phase 1: Project Foundation
 
 ### Feature: Project Structure & Build System
-- [ ] Initialize Go module and project structure
-  - [ ] Create directory structure (cmd/, pkg/, proto/, scripts/, config/, docs/)
-  - [ ] Set up go.mod with dependencies
-  - [ ] Create Makefile with build, lint, test targets
+- [x] Initialize Go module and project structure
+  - [x] Create directory structure (cmd/, pkg/, proto/, scripts/, config/, docs/)
+  - [x] Set up go.mod with dependencies
+  - [x] Create Makefile with build, lint, test targets
   - [ ] Set up pre-commit hooks
 
-### Feature: Configuration System
-- [ ] Implement configuration loader
-  - [ ] Define Config struct with all sections
-  - [ ] Add YAML parsing support
-  - [ ] Add environment variable overrides
-  - [ ] Add configuration validation
-  - [ ] Create default configuration file
+### Feature: Basic Services
+- [x] Create gRPC server stub
+- [x] Create MCP server stub
+- [x] Create Lua engine stub
+- [x] Create config package stub
 
-### Feature: Logging & Monitoring
-- [ ] Implement structured logging
-  - [ ] Set up zap logger
-  - [ ] Add log levels (debug, info, warn, error)
-  - [ ] Add log rotation support
-  - [ ] Add structured fields (request_id, user_id, etc.)
-- [ ] Implement metrics collection
-  - [ ] Set up Prometheus metrics
-  - [ ] Add gRPC request counters
-  - [ ] Add execution duration histogram
-  - [ ] Add resource usage gauges
-  - [ ] Create /metrics endpoint
+### Feature: Documentation
+- [x] Create AGENTS.md with development guide
+- [x] Create CODE_STYLE.md with code style guidelines
+- [x] Create TESTING.md with testing strategies
+- [x] Create SECURITY.md with security best practices
+- [x] Create API_GUIDE.md with API patterns
+- [x] Create comprehensive README.md
+- [x] Create protocol buffer definitions
+
+## Phase 1b: Refactoring for Remote Deployment
+
+### Feature: Remove Old Configuration
+- [ ] Delete config.yaml and config directory
+- [ ] Remove YAML dependency from go.mod
+- [ ] Remove config.Load() function from config package
+- [ ] Update main.go to remove config file references
+
+### Feature: Packed Binary Configuration
+- [ ] Define MBXC (MoonBunny eXtended Config) binary format
+  - [ ] Magic header (4 bytes): "MBXC"
+  - [ ] Version (2 bytes): 0x0001
+  - [ ] Config length (4 bytes): size of config data
+  - [ ] Config data (variable): JSON/YAML config
+  - [ ] CRC32 checksum (4 bytes): validate integrity
+  - [ ] Total: 523 bytes max
+- [ ] Implement binary config reading
+  - [ ] Read last 523 bytes of binary file
+  - [ ] Validate magic header and version
+  - [ ] Extract config data
+  - [ ] Verify CRC32 checksum
+- [ ] Implement binary config writing
+  - [ ] Append config section to binary file
+  - [ ] Calculate CRC32 checksum
+  - [ ] Ensure binary integrity (append-only, no modification)
+- [ ] Add error handling
+  - [ ] Error code 1: No config section found
+  - [ ] Error code 2: Invalid config format
+  - [ ] Error code 3: Corrupted checksum
+  - [ ] Meaningful error messages with xiaotu usage instructions
+
+### Feature: Config Startup Validation
+- [ ] Add startup check in main.go
+  - [ ] Check for embedded config section
+  - [ ] Validate config format and checksum
+  - [ ] Exit with error code if config invalid
+  - [ ] Display helpful error messages
+  - [ ] Show xiaotu usage instructions
+
+### Feature: Remote UDP Logging
+- [ ] Implement remote UDP logger
+  - [ ] Create UDP logger with target endpoint config
+  - [ ] Implement small async buffer (100 entries, ~15-20KB RAM)
+  - [ ] Fire-and-forget pattern (no blocking on application)
+  - [ ] Compact JSON format for log entries
+  - [ ] Silent drop on network failures
+- [ ] Implement log buffer
+  - [ ] Circular buffer with 100 entry limit
+  - [ ] Async flush to UDP endpoint
+  - [ ] Configurable flush interval
+  - [ ] Drop oldest entries when buffer full
+- [ ] Remove stdout/stderr logging
+  - [ ] No local file logging
+  - [ ] All logs sent to remote endpoint
+  - [ ] Silent failures (no local output)
+
+### Feature: Remove Lua Sandbox
+- [ ] Remove sandbox restrictions
+  - [ ] Enable all Lua standard modules
+  - [ ] Enable os.execute() for system commands
+  - [ ] Enable io.open() for file I/O
+  - [ ] Enable os.remove() for file deletion
+  - [ ] Enable full filesystem access
+  - [ ] Enable network access
+- [ ] Update SECURITY.md
+  - [ ] Document full system access risks
+  - [ ] Add warnings about unrestricted Lua
+  - [ ] Remove sandbox-related security guidelines
+
+### Feature: Create xiaotu Tool
+- [ ] Create cmd/xiaotu/main.go
+  - [ ] Implement config subcommands (configure, show, validate)
+  - [ ] Implement set subcommand for config values
+  - [ ] Implement binary packing/unpacking
+  - [ ] Add interactive configuration mode
+  - [ ] Implement config validation
+- [ ] Build xiaotu binary
+  - [ ] Add to Makefile targets
+  - [ ] Cross-compilation support
+- [ ] Add xiaotu documentation
+  - [ ] Usage examples
+  - [ ] Config field reference
+  - [ ] Error codes and troubleshooting
+
+### Feature: Update Build System
+- [ ] Update Makefile
+  - [ ] Add build-configured target (moonbunny with embedded config)
+  - [ ] Add xiaotu build target
+  - [ ] Remove old config.yaml targets
+  - [ ] Update clean target to include xiaotu
+- [ ] Update go.mod
+  - [ ] Remove YAML dependency if not needed elsewhere
+  - [ ] Add any new dependencies for xiaotu
+- [ ] Update AGENTS.md
+  - [ ] Add xiaotu build commands
+  -   Remove config.yaml references
+  - [ ] Add remote logging setup commands
+
+### Feature: Update Documentation
+- [ ] Update README.md
+  - [ ] Remove config.yaml references
+  - [ ] Add xiaotu tool documentation
+  - [ ] Update quick start guide
+  - [ ] Add remote deployment section
+  - [ ] Update architecture diagram
+- [ ] Update AGENTS.md
+  - [ ] Update build commands
+  - [ ] Add xiaotu usage
+  - [ ] Update development workflow
+- [ ] Update SECURITY.md
+  - [ ] Remove sandbox restrictions
+  - [ ] Add full access warnings
+  - [ ] Update security model
+- [ ] Update CODE_STYLE.md
+  - [ ] Add embedded config patterns
+  - [ ] Add remote logging patterns
+  - [ ] Update concurrency patterns for UDP
+- [ ] Update TESTING.md
+  - [ ] Add tests for embedded config
+  - [ ] Add tests for remote logging
+  - [ ] Update testing strategies
+- [ ] Update API_GUIDE.md
+  - [ ] Add xiaotu API documentation
+  - [ ] Update MCP protocol for remote deployment
+
+### Feature: Testing & Validation
+- [ ] Test embedded configuration
+  - [ ] Test config reading from binary
+  - [ ] Test config validation
+  - [ ] Test CRC32 checksum verification
+  - [ ] Test error codes and messages
+- [ ] Test remote logging
+  - [ ] Test UDP logger functionality
+  - [ ] Test buffer overflow handling
+  - [ ] Test silent drop on failures
+  - [ ] Test compact JSON format
+- [ ] Test Lua full access
+  - [ ] Test system command execution
+  - [ ] Test file I/O operations
+  - [ ] Test network access
+  - [ ] Test all standard modules
+- [ ] Test xiaotu tool
+  - [ ] Test config subcommands
+  - [ ] Test binary packing/unpacking
+  - [ ] Test validation
+  - [ ] Test interactive mode
 
 ## Phase 2: Protocol Buffers
 
@@ -45,7 +186,7 @@ This document tracks features to implement and their subtasks. Mark items as don
 - [ ] Create lua.proto
   - [ ] Define LuaVMMService
   - [ ] Define LuaFunctionRegistryService
-  - [ ] Define LuaSandboxService
+  - [ ] Define LuaSandboxService (REMOVED - sandbox disabled)
   - [ ] Define LuaDebugService
   - [ ] Define LuaEventService
 - [ ] Generate Go code from protos
@@ -73,33 +214,24 @@ This document tracks features to implement and their subtasks. Mark items as don
   - [ ] Track exported functions
   - [ ] Add script hot-reload support
 
-### Feature: Lua Sandbox
-- [ ] Implement Lua sandbox
-  - [ ] Create SandboxConfig struct
-  - [ ] Implement module whitelisting
-  - [ ] Implement module blacklisting
-  - [ ] Implement function restrictions
-  - [ ] Add resource limits (memory, time, ops)
-  - [ ] Add filesystem restrictions
-  - [ ] Add network restrictions
-  - [ ] Implement violation tracking
-
-### Feature: Go Modules for Lua
-- [ ] Implement system module
+### Feature: Go Modules for Lua (Full Access)
+- [ ] Implement system module (FULL ACCESS)
   - [ ] Add get_env function
   - [ ] Add set_env function
-  - [ ] Add execute function (restricted)
+  - [ ] Add execute function (unrestricted)
   - [ ] Add sleep function
   - [ ] Add time/date functions
-- [ ] Implement network module
+- [ ] Implement network module (FULL ACCESS)
   - [ ] Add http_get function
   - [ ] Add http_post function
   - [ ] Add tcp_connect function
   - [ ] Add dns_lookup function
-- [ ] Implement io module
-  - [ ] Add read_file function (restricted)
-  - [ ] Add write_file function (blocked by default)
+- [ ] Implement io module (FULL ACCESS)
+  - [ ] Add read_file function (unrestricted)
+  - [ ] Add write_file function (unrestricted)
   - [ ] Add file_exists function
+  - [ ] Add list_files function
+  - [ ] Add delete_file function
 
 ### Feature: Go-Lua Bridge
 - [ ] Implement Go-Lua type conversion
@@ -172,6 +304,7 @@ This document tracks features to implement and their subtasks. Mark items as don
   - [ ] Log all gRPC requests
   - [ ] Add request/response logging
   - [ ] Add error logging
+  - [ ] Use remote UDP logger
 - [ ] Implement metrics interceptor
   - [ ] Track request counts
   - [ ] Track latency
@@ -296,6 +429,10 @@ This document tracks features to implement and their subtasks. Mark items as don
   - [ ] Test JSON-RPC handling
   - [ ] Test tool discovery
   - [ ] Test tool execution
+- [ ] Write unit tests for embedded config
+  - [ ] Test config reading/writing
+  - [ ] Test CRC32 validation
+  - [ ] Test error codes
 
 ### Feature: Integration Tests
 - [ ] Write gRPC integration tests
@@ -313,11 +450,10 @@ This document tracks features to implement and their subtasks. Mark items as don
 
 ### Feature: Security Tests
 - [ ] Write security tests
-  - [ ] Test path traversal prevention
-  - [ ] Test sandbox violations
   - [ ] Test certificate validation
   - [ ] Test rate limiting
-  - [ ] Test malicious Lua scripts
+  - [ ] Test Lua full access (no sandbox)
+  - [ ] Test malicious Lua scripts (document expected behavior)
 
 ### Feature: Load Tests
 - [ ] Write load tests
@@ -338,8 +474,8 @@ This document tracks features to implement and their subtasks. Mark items as don
 ### Feature: User Documentation
 - [ ] Update README.md
   - [ ] Add quick start guide
+  - [ ] Add xiaotu tool documentation
   - [ ] Add API documentation
-  - [ ] Add configuration reference
   - [ ] Add usage examples
   - [ ] Add troubleshooting guide
 
@@ -365,9 +501,8 @@ This document tracks features to implement and their subtasks. Mark items as don
 ### Feature: Security Guide
 - [ ] Complete SECURITY.md
   - [ ] Document security model
-  - [ ] Document threat analysis
+  - [ ] Document full access risks
   - [ ] Add security guidelines
-  - [ ] Add compliance information
 
 ### Feature: API Guide
 - [ ] Complete API_GUIDE.md
@@ -401,7 +536,6 @@ This document tracks features to implement and their subtasks. Mark items as don
 - [ ] Create Kubernetes manifests
   - [ ] Deployment configuration
   - [ ] Service configuration
-  - [ ] ConfigMap for configuration
   - [ ] Secret management
   - [ ] HPA for auto-scaling
 
@@ -439,7 +573,6 @@ This document tracks features to implement and their subtasks. Mark items as don
 - [ ] Implement plugin architecture
   - [ ] Define plugin interface
   - [ ] Implement plugin loader
-  - [ ] Add plugin sandboxing
   - [ ] Create example plugins
 
 ### Feature: Web UI
@@ -453,6 +586,8 @@ This document tracks features to implement and their subtasks. Mark items as don
 
 ### Phase 1: Project Foundation
 - [x] Initialize Go module and project structure
+- [x] Create Makefile with build, lint, test targets
+- [x] Create basic service stubs (gRPC, MCP, Lua, config)
 - [x] Create AGENTS.md with development guide
 - [x] Create CODE_STYLE.md with code style guidelines
 - [x] Create TESTING.md with testing strategies
@@ -461,26 +596,19 @@ This document tracks features to implement and their subtasks. Mark items as don
 - [x] Create comprehensive README.md
 - [x] Create protocol buffer definitions
 
-### Documentation
-- [x] Create AGENTS.md (130 lines) with build/lint/test commands
-- [x] Create CODE_STYLE.md (385 lines) with complete style guidelines
-- [x] Create TESTING.md (453 lines) with testing strategies
-- [x] Create SECURITY.md (588 lines) with security best practices
-- [x] Create API_GUIDE.md (615 lines) with API patterns
-- [x] Create README.md (19,021 bytes) with project overview
-
 ---
 
 ## Summary
 
-**Total Features**: 11 major phases
+**Total Features**: 11 major phases + Phase 1b refactoring
 **Total Subtasks**: 200+ individual tasks
-**Current Progress**: Phase 1 (Documentation) - Completed
+**Current Progress**: Phase 1 (Completed) → Phase 1b (In Progress)
 
-**Next Priority**: Phase 2 (Protocol Buffers) and Phase 3 (Lua Engine Core)
+**Next Priority**: Phase 1b (Refactoring for Remote Deployment)
 
 **Estimated Effort**:
 - Phase 1: ✅ Complete
+- Phase 1b: 12.5 hours (refactoring)
 - Phase 2: 3-5 days
 - Phase 3: 1-2 weeks
 - Phase 4: 2-3 weeks
@@ -493,3 +621,14 @@ This document tracks features to implement and their subtasks. Mark items as don
 - Phase 11: Future enhancements
 
 **Total Estimated Time**: 6-10 weeks for core functionality
+
+**Phase 1b Breakdown** (12.5 hours):
+1. Remove old configuration: 15 min
+2. Packed binary config: 3 hours
+3. Config startup validation: 1 hour
+4. Remote UDP logger: 2 hours
+5. Remove Lua sandbox: 45 min
+6. Create xiaotu tool: 3 hours
+7. Update build system: 30 min
+8. Update documentation: 1 hour
+9. Testing & validation: 2 hours

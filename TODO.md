@@ -2,6 +2,14 @@
 
 This document tracks features to implement and their subtasks. Mark items as done when completed.
 
+> **Current status (branch `feat/grpc-lua-engine`):** Phases 1, 1b, 2 (moonbunny.proto),
+> 3 (Lua engine), 4 (Script/Execution/Status services), 5 (mTLS + gen-cert), and the
+> 7 (MCP tools/list + tools/call) and 8 (unit/integration tests) core items are **done**.
+> See the accurate summary at the bottom of this file. The granular checkboxes below
+> predate that work and are not fully reconciled - trust the **Completed in this branch**
+> section for what actually exists.
+
+
 ## Phase 1: Project Foundation
 
 ### Feature: Project Structure & Build System
@@ -598,37 +606,31 @@ This document tracks features to implement and their subtasks. Mark items as don
 
 ---
 
+## Completed in this branch (`feat/grpc-lua-engine`)
+
+- **Phase 1 / 1b** - project foundation, MBXC embedded config (pack/unpack/read/write + CRC), config file persistence + dotted-key get/set, startup validation with error codes, remote UDP logger (async, buffered, fire-and-forget), full-access Lua modules, xiaotu CLI (set/get/show/validate/pack/unpack).
+- **Phase 2** - `moonbunny.proto` with all services/messages; generated grpc-go stubs; `lua.proto` moved to its own package to avoid the `ExecutionResult` collision. HTTP/gateway annotations removed (native gRPC only).
+- **Phase 3** - Lua engine: output capture (print redirection), streaming output sink, compile-only `Validate`, function calling, mutex-serialized shared VM.
+- **Phase 4** - ScriptService (List/Load/Unload/Reload/GetInfo/Validate), ExecutionService (Execute/ExecuteBatch/ExecuteStream/GetExecutionStatus/ListExecutions with bounded history + counters), StatusService (Health/Version/Stats/VMStats/ExecutionStats), request-counting interceptor, optional mTLS.
+- **Phase 5** - mTLS transport credentials + `pkg/certs` CA/server certificate generation (`-gen-cert`).
+- **Phase 7 (partial)** - MCP HTTP/SSE server: `initialize`, `tools/list`, `tools/call` executing Lua.
+- **Phase 8 (partial)** - ~55 unit/integration tests across config, lua, remote, certs, grpc (incl. mTLS handshake, streaming, stats), mcp; race-clean.
+
+## Not yet done (next priorities)
+
+- **ToolRegistryService** and **PolicyService** (defined in proto, not registered).
+- **CancelExecution** and true async execution (requires running scripts in goroutines with cancellable contexts).
+- **`proto/lua/` services** (VM pool, sandbox, debugger, events) - no backing implementation; `make protogen-lua` generates them on demand.
+- **xiaotu `configure`** interactive mode (use individual subcommands for now).
+- **Phase 6** (job scheduler), **Phase 9-11** (OpenAPI, Docker, k8s, web UI) - not started.
+
+---
+
 ## Summary
 
-**Total Features**: 11 major phases + Phase 1b refactoring
-**Total Subtasks**: 200+ individual tasks
-**Current Progress**: Phase 1 (Completed) → Phase 1b (In Progress)
+**Core functionality (Phases 1-5 + 7/8 partial): complete and tested.**
+**Next priority**: pick from the architectural items above (ToolRegistry,
+sandbox/Policy, async execution). The granular checkbox tree earlier in this
+file is the original plan and has not been fully reconciled against current
+code - use the "Completed in this branch" list above as the source of truth.
 
-**Next Priority**: Phase 1b (Refactoring for Remote Deployment)
-
-**Estimated Effort**:
-- Phase 1: ✅ Complete
-- Phase 1b: 12.5 hours (refactoring)
-- Phase 2: 3-5 days
-- Phase 3: 1-2 weeks
-- Phase 4: 2-3 weeks
-- Phase 5: 1 week
-- Phase 6: 1 week
-- Phase 7: 2 weeks
-- Phase 8: 1-2 weeks
-- Phase 9: 3-5 days
-- Phase 10: 3-5 days
-- Phase 11: Future enhancements
-
-**Total Estimated Time**: 6-10 weeks for core functionality
-
-**Phase 1b Breakdown** (12.5 hours):
-1. Remove old configuration: 15 min
-2. Packed binary config: 3 hours
-3. Config startup validation: 1 hour
-4. Remote UDP logger: 2 hours
-5. Remove Lua sandbox: 45 min
-6. Create xiaotu tool: 3 hours
-7. Update build system: 30 min
-8. Update documentation: 1 hour
-9. Testing & validation: 2 hours

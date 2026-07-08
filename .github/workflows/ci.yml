@@ -35,3 +35,17 @@ jobs:
             echo "$unformatted"
             exit 1
           fi
+
+  e2e:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.25.4"
+      - name: Download deps
+        run: go mod download
+      - name: Build e2e Go tooling
+        run: go build ./e2e/...
+      - name: Run end-to-end suite
+        run: make e2e

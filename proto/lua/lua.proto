@@ -2,7 +2,7 @@ syntax = "proto3";
 
 package lua.v1;
 
-option go_package = "shodow/moonbunny/proto";
+option go_package = "shodow/moonbunny/proto/lua";
 
 import "google/protobuf/empty.proto";
 import "google/protobuf/timestamp.proto";

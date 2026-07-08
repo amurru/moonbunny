@@ -24,17 +24,23 @@ build-xiaotu:
 
 build-all: build build-xiaotu
 
-# Generate protobuf code.
-# NOTE: only moonbunny.proto is generated today. lua.proto shares the same
-# go_package ("shodow/moonbunny/proto") and also declares message ExecutionResult,
-# which collides with moonbunny.proto's. Before generating lua.proto, give it its
-# own go_package (e.g. shodow/moonbunny/proto/lua) or rename the duplicate message.
+# Generate protobuf code for the implemented moonbunny services.
 protogen:
 	@echo "Generating protobuf code..."
 	@protoc --go_out=. --go_opt=paths=source_relative \
 	    --go-grpc_out=. --go-grpc_opt=paths=source_relative \
 	    $(PROTO_DIR)/moonbunny.proto
 	@echo "Protobuf code generation complete"
+
+# Generate the Lua VM management services. These live in proto/lua/ with their
+# own package (shodow/moonbunny/proto/lua) and are NOT registered on the server
+# yet (no backing implementation). Run this only when adding implementations.
+protogen-lua:
+	@echo "Generating Lua protobuf code..."
+	@protoc --go_out=. --go_opt=paths=source_relative \
+	    --go-grpc_out=. --go-grpc_opt=paths=source_relative \
+	    $(PROTO_DIR)/lua/lua.proto
+	@echo "Lua protobuf code generation complete"
 
 # Clean build artifacts
 clean:

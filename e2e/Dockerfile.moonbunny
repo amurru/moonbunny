@@ -6,8 +6,8 @@ WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download
 COPY . .
-RUN go build -o /out/moonbunny ./cmd/moonbunny && \
-    go build -o /out/xiaotu ./cmd/xiaotu
+RUN CGO_ENABLED=0 go build -o /out/moonbunny ./cmd/moonbunny && \
+    CGO_ENABLED=0 go build -o /out/xiaotu ./cmd/xiaotu
 
 # Runtime image. Alpine (not distroless) because Lua network/dns helpers shell
 # out to curl/nslookup and system.execute uses sh -c.

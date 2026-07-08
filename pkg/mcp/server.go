@@ -9,10 +9,14 @@ import (
 	"time"
 
 	"shodow/moonbunny/pkg/config"
+	"shodow/moonbunny/pkg/lua"
 )
 
+// Server is the MCP (Model Context Protocol) HTTP/SSE server. It exposes the
+// embedded Lua engine to AI agents via the tools/call method.
 type Server struct {
 	cfg      *config.Config
+	engine   *lua.Engine
 	server   *http.Server
 	commands chan string
 	mu       sync.RWMutex
@@ -24,28 +28,36 @@ type Command struct {
 	Params map[string]interface{} `json:"params"`
 }
 
-type SSEEvent struct {
-	Event string      `json:"event"`
-	Data  interface{} `json:"data"`
-}
+func NewServer(cfg *config.Config) (*Server, error) {
+	engine, err := lua.NewEngine()
+	if err != nil {
+		return nil, fmt.Errorf("create lua engine: %w", err)
+	}
+	engine.RegisterSystemModule()
+	engine.RegisterIOModule()
+	engine.RegisterNetworkModule()
 
-func NewServer(cfg *config.Config) *Server {
 	return &Server{
 		cfg:      cfg,
+		engine:   engine,
 		commands: make(chan string, 1000),
-	}
+	}, nil
+}
+
+// Handler returns the HTTP handler (SSE on /sse, JSON-RPC on /). Exposed so the
+// server can be driven by httptest without binding a port.
+func (s *Server) Handler() http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/sse", s.handleSSE)
+	mux.HandleFunc("/", s.handleRPC)
+	return mux
 }
 
 func (s *Server) Start() error {
-	mux := http.NewServeMux()
-
-	mux.HandleFunc("/sse", s.handleSSE)
-	mux.HandleFunc("/", s.handleRPC)
-
 	addr := fmt.Sprintf("%s:%d", s.cfg.MCP.Host, s.cfg.MCP.Port)
 	s.server = &http.Server{
 		Addr:    addr,
-		Handler: mux,
+		Handler: s.Handler(),
 	}
 
 	fmt.Printf("MCP server listening on %s\n", addr)
@@ -56,13 +68,16 @@ func (s *Server) Start() error {
 }
 
 func (s *Server) Stop() error {
+	var err error
 	if s.server != nil {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
-		return s.server.Shutdown(ctx)
+		err = s.server.Shutdown(ctx)
 	}
-
-	return nil
+	if s.engine != nil {
+		s.engine.Close()
+	}
+	return err
 }
 
 func (s *Server) handleSSE(w http.ResponseWriter, r *http.Request) {
@@ -123,11 +138,11 @@ func (s *Server) handleCommand(cmd *Command) map[string]interface{} {
 	switch cmd.Method {
 	case "initialize":
 		return map[string]interface{}{
-			"protocolVersion": "1.0.0",
+			"protocolVersion": "2024-11-05",
 			"capabilities": map[string]interface{}{
-				"tools":     true,
-				"resources": true,
-				"prompts":   true,
+				"tools":     map[string]interface{}{"listChanged": false},
+				"resources": map[string]interface{}{},
+				"prompts":   map[string]interface{}{},
 			},
 			"serverInfo": map[string]interface{}{
 				"name":    "moonbunny",
@@ -136,16 +151,56 @@ func (s *Server) handleCommand(cmd *Command) map[string]interface{} {
 		}
 	case "tools/list":
 		return map[string]interface{}{
-			"tools": []interface{}{},
+			"tools": s.listTools(),
 		}
 	case "tools/call":
-		return map[string]interface{}{
-			"content": map[string]interface{}{},
-			"error":   "not implemented",
-		}
+		return s.callTool(cmd.Params)
 	default:
-		return map[string]interface{}{
-			"error": "unknown method",
-		}
+		return map[string]interface{}{"error": "unknown method: " + cmd.Method}
+	}
+}
+
+// listTools returns the catalog of tools the agent can call.
+func (s *Server) listTools() []interface{} {
+	return []interface{}{
+		map[string]interface{}{
+			"name":        "execute_lua",
+			"description": "Execute Lua source code on the embedded VM and return captured output.",
+			"inputSchema": map[string]interface{}{
+				"type": "object",
+				"properties": map[string]interface{}{
+					"source": map[string]interface{}{
+						"type":        "string",
+						"description": "Lua source code to execute.",
+					},
+				},
+				"required": []string{"source"},
+			},
+		},
+	}
+}
+
+// callTool runs the tools/call method. Execution errors are returned as a
+// result with isError=true (per MCP); missing/invalid parameters are returned
+// as a protocol error.
+func (s *Server) callTool(params map[string]interface{}) map[string]interface{} {
+	source, _ := params["source"].(string)
+	if source == "" {
+		return map[string]interface{}{"error": "missing or empty 'source' parameter"}
+	}
+
+	output, err := s.engine.Execute(source)
+	text := output
+	isError := false
+	if err != nil {
+		text = err.Error()
+		isError = true
+	}
+
+	return map[string]interface{}{
+		"content": []interface{}{
+			map[string]interface{}{"type": "text", "text": text},
+		},
+		"isError": isError,
 	}
 }

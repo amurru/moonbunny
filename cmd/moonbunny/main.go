@@ -100,7 +100,10 @@ func startServers(cfg *config.Config) error {
 	}
 	defer grpcSrv.Stop()
 
-	mcpSrv := mcp.NewServer(cfg)
+	mcpSrv, err := mcp.NewServer(cfg)
+	if err != nil {
+		return fmt.Errorf("create mcp server: %w", err)
+	}
 	if err := mcpSrv.Start(); err != nil {
 		return fmt.Errorf("start mcp server: %w", err)
 	}

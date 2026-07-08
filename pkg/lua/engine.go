@@ -1,21 +1,59 @@
 package lua
 
 import (
+	"bytes"
+	"fmt"
 	"os"
 	"os/exec"
+	"strings"
+	"sync"
 
 	"github.com/yuin/gopher-lua"
 )
 
+// Engine wraps a single gopher-lua LState.
+//
+// The VM is shared across calls, so all mutating operations take a lock. Output
+// emitted via Lua's print() is captured into an internal buffer instead of
+// going to os.Stdout, so callers can return it. Scripts that spawn child
+// processes (os.execute / the system module) still inherit real file
+// descriptors; that is intentional for a full-system-access security tool.
 type Engine struct {
-	L *lua.LState
+	L      *lua.LState
+	mu     sync.Mutex
+	output *bytes.Buffer
 }
 
 func NewEngine() (*Engine, error) {
 	L := lua.NewState()
 	L.OpenLibs()
 
-	return &Engine{L: L}, nil
+	e := &Engine{
+		L:      L,
+		output: &bytes.Buffer{},
+	}
+	e.installPrintCapture()
+
+	return e, nil
+}
+
+// installPrintCapture overrides the global print so output is collected in the
+// engine buffer rather than written to os.Stdout.
+func (e *Engine) installPrintCapture() {
+	printFn := func(L *lua.LState) int {
+		top := L.GetTop()
+		parts := make([]string, 0, top)
+		for i := 1; i <= top; i++ {
+			parts = append(parts, L.Get(i).String())
+		}
+		// No lock here: print only fires during DoString/PCall, which already
+		// run under e.mu (see Execute / CallFunction). Taking it again would
+		// self-deadlock since sync.Mutex is not reentrant.
+		e.output.WriteString(strings.Join(parts, "\t"))
+		e.output.WriteString("\n")
+		return 0
+	}
+	e.L.SetGlobal("print", e.L.NewFunction(printFn))
 }
 
 func (e *Engine) Close() {
@@ -58,43 +96,69 @@ func (e *Engine) RegisterNetworkModule() {
 	e.L.SetGlobal("network", mod)
 }
 
+// LoadScript evaluates a Lua file in the VM.
 func (e *Engine) LoadScript(path string) error {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.output.Reset()
 	return e.L.DoFile(path)
 }
 
-func (e *Engine) Execute(code string) (string, error) {
-	if err := e.L.DoString(code); err != nil {
-		return "", err
-	}
-	return "", nil
+// Validate compiles a Lua source string without executing it. Returns an error
+// if the source has syntax errors.
+func (e *Engine) Validate(code string) error {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	_, err := e.L.LoadString(code)
+	return err
 }
 
-func (e *Engine) CallFunction(scriptName, functionName string, args []string) (string, error) {
-	if err := e.L.DoString(scriptName); err != nil {
-		return "", err
+// Execute runs an arbitrary Lua source string and returns any captured output.
+func (e *Engine) Execute(code string) (string, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.output.Reset()
+
+	err := e.L.DoString(code)
+	out := e.output.String()
+	e.output.Reset()
+	return out, err
+}
+
+// CallFunction loads source (defining functions/globals), then invokes the
+// named function with string args. The return value (if any) and any captured
+// print() output are concatenated and returned.
+func (e *Engine) CallFunction(source, functionName string, args []string) (string, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.output.Reset()
+	defer e.output.Reset()
+
+	if err := e.L.DoString(source); err != nil {
+		return e.output.String(), err
 	}
 
 	fn := e.L.GetGlobal(functionName)
 	if fn == lua.LNil {
-		return "", nil
+		return "", fmt.Errorf("function %q not found", functionName)
 	}
 
 	e.L.Push(fn)
-
 	for _, arg := range args {
 		e.L.Push(lua.LString(arg))
 	}
 
-	if err := e.L.PCall(len(args), lua.MultRet, nil); err != nil {
-		return "", err
+	if err := e.L.PCall(len(args), 1, nil); err != nil {
+		return e.output.String(), err
 	}
 
+	var ret string
 	if e.L.GetTop() > 0 {
-		result := e.L.CheckString(1)
-		return result, nil
+		ret = e.L.Get(-1).String()
+		e.L.Pop(1)
 	}
 
-	return "", nil
+	return ret + e.output.String(), nil
 }
 
 func getenv(L *lua.LState) int {
@@ -200,9 +264,8 @@ func listFiles(L *lua.LState) int {
 	}
 
 	table := L.NewTable()
-	for i, entry := range entries {
+	for _, entry := range entries {
 		L.SetField(table, entry.Name(), lua.LString(entry.Name()))
-		i++
 	}
 
 	L.Push(table)
@@ -250,10 +313,14 @@ func dnsLookup(L *lua.LState) int {
 }
 
 func (e *Engine) SetGlobal(name string, value string) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
 	e.L.SetGlobal(name, lua.LString(value))
 }
 
 func (e *Engine) GetGlobal(name string) (string, bool) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
 	value := e.L.GetGlobal(name)
 	if value == lua.LNil {
 		return "", false

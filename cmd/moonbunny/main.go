@@ -9,6 +9,9 @@ import (
 	"syscall"
 
 	"shodow/moonbunny/pkg/config"
+	grpcserver "shodow/moonbunny/pkg/grpc"
+	"shodow/moonbunny/pkg/mcp"
+	"shodow/moonbunny/pkg/remote"
 )
 
 var (
@@ -64,19 +67,51 @@ func main() {
 
 	log.Printf("Starting moonbunny version %s", binaryVersion)
 
-	startServers(cfg)
+	if err := startServers(cfg); err != nil {
+		log.Fatalf("Failed to start servers: %v", err)
+	}
 }
 
-func startServers(cfg *config.Config) {
-	fmt.Println("Servers to be implemented in pkg/grpc and pkg/mcp")
-	fmt.Printf("gRPC server: port=%d, host=%s\n", cfg.GRPC.Port, cfg.GRPC.Host)
-	fmt.Printf("MCP server: port=%d, host=%s\n", cfg.MCP.Port, cfg.MCP.Host)
+// startServers brings up the remote logger (if configured), the gRPC server,
+// and the MCP server, then blocks until a termination signal is received.
+func startServers(cfg *config.Config) error {
+	// Remote UDP logger (optional). Fire-and-forget; failure is non-fatal.
+	loggingEnabled := cfg.Logging != nil && cfg.Logging.RemoteEnabled
+	var endpoint string
+	if cfg.Logging != nil {
+		endpoint = cfg.Logging.RemoteEndpoint
+	}
+	logger, err := remote.NewRemoteLoggerFromConfig(loggingEnabled, endpoint)
+	if err != nil {
+		log.Printf("Remote logger disabled: %v", err)
+	} else if logger != nil {
+		logger.Start()
+		defer logger.Stop()
+		logger.Info("moonbunny starting", nil)
+	}
+
+	grpcSrv, err := grpcserver.NewServer(cfg)
+	if err != nil {
+		return fmt.Errorf("create grpc server: %w", err)
+	}
+	grpcSrv.SetLogger(logger)
+	if err := grpcSrv.Start(); err != nil {
+		return fmt.Errorf("start grpc server: %w", err)
+	}
+	defer grpcSrv.Stop()
+
+	mcpSrv := mcp.NewServer(cfg)
+	if err := mcpSrv.Start(); err != nil {
+		return fmt.Errorf("start mcp server: %w", err)
+	}
+	defer mcpSrv.Stop()
 
 	sigChan := make(chan os.Signal, 1)
 	signal.Notify(sigChan, syscall.SIGINT, syscall.SIGTERM)
+	sig := <-sigChan
+	log.Printf("Received signal %s, shutting down gracefully", sig)
 
-	<-sigChan
-	log.Println("Shutting down gracefully")
+	return nil
 }
 
 func generateCertificates() error {

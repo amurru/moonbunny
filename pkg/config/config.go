@@ -79,9 +79,11 @@ func DefaultConfig() *Config {
 	return &Config{
 		GRPC: &GRPCConfig{
 			Port: 50051,
+			Host: "0.0.0.0",
 		},
 		MCP: &MCPConfig{
 			Port: 50052,
+			Host: "0.0.0.0",
 		},
 	}
 }

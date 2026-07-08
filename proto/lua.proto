@@ -1,0 +1,623 @@
+syntax = "proto3";
+
+package lua.v1;
+
+option go_package = "shodow/moonbunny/proto";
+
+import "google/protobuf/empty.proto";
+import "google/protobuf/timestamp.proto";
+import "google/protobuf/duration.proto";
+
+// ============================================================================
+// Lua VM Management
+// ============================================================================
+
+// Service for managing Lua VM instances
+service LuaVMMService {
+  // Get current VM pool status
+  rpc GetVMPoolStatus(google.protobuf.Empty) returns (VMPoolStatus);
+
+  // Resize the VM pool
+  rpc ResizePool(ResizePoolRequest) returns (ResizePoolResponse);
+
+  // Force cleanup of idle VMs
+  rpc CleanupIdleVMs(google.protobuf.Empty) returns (CleanupResponse);
+
+  // Get detailed information about a specific VM
+  rpc GetVMInfo(GetVMInfoRequest) returns (VMInfo);
+
+  // List all VM instances
+  rpc ListVMs(ListVMsRequest) returns (ListVMsResponse);
+}
+
+message VMPoolStatus {
+  int32 min_size = 1;
+  int32 max_size = 2;
+  int32 current_size = 3;
+  int32 available = 4;
+  int32 in_use = 5;
+  google.protobuf.Duration idle_timeout = 6;
+  google.protobuf.Duration max_lifetime = 7;
+  google.protobuf.Duration acquire_timeout = 8;
+
+  PoolMetrics metrics = 10;
+}
+
+message PoolMetrics {
+  int64 total_acquisitions = 1;
+  int64 total_releases = 2;
+  int64 total_errors = 3;
+  google.protobuf.Duration avg_acquire_time = 4;
+  google.protobuf.Duration avg_hold_time = 5;
+  google.protobuf.Duration max_hold_time = 6;
+  google.protobuf.Timestamp stats_since = 7;
+}
+
+message ResizePoolRequest {
+  int32 new_size = 1;
+  bool force = 2;  // Force resize even if in-use VMs need to be killed
+}
+
+message ResizePoolResponse {
+  bool success = 1;
+  string message = 2;
+  VMPoolStatus new_status = 3;
+}
+
+message CleanupResponse {
+  int32 cleaned_up = 1;  // Number of VMs cleaned up
+  int32 released = 2;    // Number of VMs released back to pool
+  string message = 3;
+}
+
+message GetVMInfoRequest {
+  string vm_id = 1;
+}
+
+message VMInfo {
+  string vm_id = 1;
+  VMState state = 2;
+  google.protobuf.Timestamp created_at = 3;
+  google.protobuf.Timestamp last_used_at = 4;
+  google.protobuf.Duration total_time_used = 5;
+  google.protobuf.Timestamp acquired_at = 6;
+  string current_script = 7;
+  string current_function = 8;
+
+  VMResources resources = 10;
+  repeated string loaded_modules = 11;
+  repeated string global_variables = 12;
+}
+
+enum VMState {
+  VM_STATE_UNKNOWN = 0;
+  VM_STATE_IDLE = 1;        // In pool, available
+  VM_STATE_ACQUIRED = 2;    // Acquired, ready to use
+  VM_STATE_RUNNING = 3;     // Currently executing
+  VM_STATE_ERROR = 4;       // In error state
+  VM_STATE_TERMINATED = 5;  // Terminated
+  VM_STATE_CLEANUP = 6;    // Being cleaned up
+}
+
+message VMResources {
+  int64 memory_used_bytes = 1;
+  int64 heap_size_bytes = 2;
+  int64 stack_size_bytes = 3;
+  int32 goroutine_count = 4;
+}
+
+message ListVMsRequest {
+  VMState state_filter = 1;  // Filter by state
+  int32 limit = 2;
+}
+
+message ListVMsResponse {
+  repeated VMInfo vms = 1;
+  int32 total_count = 2;
+}
+
+// ============================================================================
+// Lua Function Registry
+// ============================================================================
+
+// Service for managing Lua function registry
+service LuaFunctionRegistryService {
+  // List all registered Lua modules
+  rpc ListModules(google.protobuf.Empty) returns (ListModulesResponse);
+
+  // Get module details
+  rpc GetModule(GetModuleRequest) returns (ModuleInfo);
+
+  // List functions in a module
+  rpc ListFunctions(ListFunctionsRequest) returns (ListFunctionsResponse);
+
+  // Get function details
+  rpc GetFunction(GetFunctionRequest) returns (FunctionInfo);
+
+  // Register a custom module (Go functions exposed to Lua)
+  rpc RegisterModule(RegisterModuleRequest) returns (RegisterModuleResponse);
+
+  // Unregister a module
+  rpc UnregisterModule(UnregisterModuleRequest) returns (UnregisterModuleResponse);
+}
+
+message ListModulesResponse {
+  repeated ModuleInfo modules = 1;
+  int32 total_count = 2;
+}
+
+message GetModuleRequest {
+  string name = 1;
+}
+
+message ModuleInfo {
+  string name = 1;
+  string description = 2;
+  string source = 3;  // "builtin", "custom", "script"
+  google.protobuf.Timestamp registered_at = 4;
+  repeated string function_names = 5;
+  map<string, string> metadata = 6;
+}
+
+message ListFunctionsRequest {
+  string module_name = 1;
+}
+
+message ListFunctionsResponse {
+  repeated FunctionInfo functions = 1;
+  int32 total_count = 2;
+}
+
+message GetFunctionRequest {
+  string module_name = 1;
+  string function_name = 2;
+}
+
+message FunctionInfo {
+  string module_name = 1;
+  string name = 2;
+  string description = 3;
+  string signature = 4;  // e.g., "string arg1, number arg2 -> boolean"
+  FunctionType type = 5;
+  bool is_variadic = 6;
+  int32 min_args = 7;
+  int32 max_args = 8;
+  map<string, string> parameters = 9;  // Parameter name -> type
+  string return_type = 10;
+  map<string, string> metadata = 11;
+}
+
+enum FunctionType {
+  FUNCTION_TYPE_UNKNOWN = 0;
+  FUNCTION_TYPE_SYNC = 1;    // Synchronous function
+  FUNCTION_TYPE_ASYNC = 2;   // Asynchronous function (returns channel)
+  FUNCTION_TYPE_CALLBACK = 3; // Takes a callback function
+}
+
+message RegisterModuleRequest {
+  string name = 1;
+  string description = 2;
+  repeated FunctionDefinition functions = 3;
+  map<string, string> metadata = 4;
+}
+
+message FunctionDefinition {
+  string name = 1;
+  string description = 2;
+  string implementation = 3;  // Reference to Go function
+  bool is_variadic = 4;
+  string return_type = 5;
+}
+
+message RegisterModuleResponse {
+  bool success = 1;
+  string message = 2;
+  ModuleInfo module = 3;
+}
+
+message UnregisterModuleRequest {
+  string name = 1;
+}
+
+message UnregisterModuleResponse {
+  bool success = 1;
+  string message = 2;
+}
+
+// ============================================================================
+// Lua Sandbox
+// ============================================================================
+
+// Service for Lua sandbox management
+service LuaSandboxService {
+  // Get current sandbox configuration
+  rpc GetSandboxConfig(google.protobuf.Empty) returns (SandboxConfig);
+
+  // Update sandbox configuration
+  rpc UpdateSandboxConfig(UpdateSandboxConfigRequest) returns (UpdateSandboxConfigResponse);
+
+  // Get sandbox violations
+  rpc GetViolations(GetViolationsRequest) returns (GetViolationsResponse);
+
+  // Clear violation history
+  rpc ClearViolations(google.protobuf.Empty) returns (ClearViolationsResponse);
+
+  // Test sandbox configuration
+  rpc TestSandbox(TestSandboxRequest) returns (TestSandboxResponse);
+}
+
+message SandboxConfig {
+  // Module restrictions
+  repeated string allowed_modules = 1;
+  repeated string blocked_modules = 2;
+
+  // Function restrictions
+  repeated string allowed_functions = 3;   // Format: "module.function"
+  repeated string blocked_functions = 4;   // Format: "module.function"
+
+  // Resource limits
+  google.protobuf.Duration max_execution_time = 10;
+  int64 max_memory_mb = 11;
+  int32 max_instructions = 12;  // Max Lua instructions
+
+  // Operation limits
+  int32 max_file_operations = 20;
+  int32 max_network_operations = 21;
+  bool allow_filesystem_access = 22;
+  bool allow_network_access = 23;
+
+  // Security settings
+  bool allow_debug_library = 30;
+  bool allow_package_loadlib = 31;
+  bool allow_os_execute = 32;
+  bool allow_io_operations = 33;
+
+  // Sandbox behavior
+  bool enable_strict_mode = 40;  // Strict mode = block by default
+  bool log_violations = 41;      // Log all violations
+  bool block_on_violation = 42;  // Stop execution on violation
+  string violation_action = 43;  // "block", "warn", "ignore"
+
+  google.protobuf.Timestamp updated_at = 50;
+  string updated_by = 51;
+}
+
+message UpdateSandboxConfigRequest {
+  SandboxConfig config = 1;
+  bool dry_run = 2;  // Validate without applying
+}
+
+message UpdateSandboxConfigResponse {
+  bool success = 1;
+  string message = 2;
+  repeated string warnings = 3;
+  SandboxConfig applied_config = 4;
+}
+
+message GetViolationsRequest {
+  google.protobuf.Timestamp since = 1;
+  int32 limit = 2;
+  string script_name = 3;
+  string vm_id = 4;
+}
+
+message GetViolationsResponse {
+  repeated Violation violations = 1;
+  int32 total_count = 2;
+  ViolationSummary summary = 3;
+}
+
+message Violation {
+  string violation_id = 1;
+  google.protobuf.Timestamp timestamp = 2;
+  string script_name = 3;
+  string function_name = 4;
+  string vm_id = 5;
+
+  ViolationType type = 10;
+  string module = 11;
+  string function = 12;
+  string description = 13;
+
+  bool blocked = 20;
+  string action_taken = 21;
+  string user = 22;
+
+  map<string, string> context = 30;  // Additional context
+}
+
+enum ViolationType {
+  VIOLATION_TYPE_UNKNOWN = 0;
+  VIOLATION_TYPE_MODULE_ACCESS = 1;      // Tried to access blocked module
+  VIOLATION_TYPE_FUNCTION_CALL = 2;      // Tried to call blocked function
+  VIOLATION_TYPE_EXECUTION_TIMEOUT = 3;  // Exceeded execution time
+  VIOLATION_TYPE_MEMORY_LIMIT = 4;       // Exceeded memory limit
+  VIOLATION_TYPE_INSTRUCTION_LIMIT = 5;  // Exceeded instruction limit
+  VIOLATION_TYPE_FILE_ACCESS = 6;        // Tried to access files
+  VIOLATION_TYPE_NETWORK_ACCESS = 7;    // Tried to access network
+  VIOLATION_TYPE_OS_EXECUTE = 8;        // Tried to execute OS command
+  VIOLATION_TYPE_DEBUG_ACCESS = 9;      // Tried to access debug library
+}
+
+message ViolationSummary {
+  int32 total_violations = 1;
+  int32 blocked = 2;
+  map<string, int32> violations_by_type = 3;  // Type -> count
+  map<string, int32> violations_by_script = 4; // Script -> count
+}
+
+message ClearViolationsResponse {
+  int32 cleared = 1;
+  string message = 2;
+}
+
+message TestSandboxRequest {
+  string test_script = 1;  // Script to test against sandbox
+  repeated string expected_violations = 2;
+}
+
+message TestSandboxResponse {
+  bool passed = 1;
+  string message = 2;
+  repeated Violation detected_violations = 3;
+  repeated string missed_violations = 4;  // Expected but not detected
+  repeated string unexpected_violations = 5; // Detected but not expected
+}
+
+// ============================================================================
+// Lua Debugging
+// ============================================================================
+
+// Service for Lua debugging (development mode only)
+service LuaDebugService {
+  // Set breakpoint in a script
+  rpc SetBreakpoint(SetBreakpointRequest) returns (SetBreakpointResponse);
+
+  // List breakpoints
+  rpc ListBreakpoints(ListBreakpointsRequest) returns (ListBreakpointsResponse);
+
+  // Clear breakpoint
+  rpc ClearBreakpoint(ClearBreakpointRequest) returns (ClearBreakpointResponse);
+
+  // Get call stack
+  rpc GetCallStack(GetCallStackRequest) returns (GetCallStackResponse);
+
+  // Get local variables
+  rpc GetLocals(GetLocalsRequest) returns (GetLocalsResponse);
+
+  // Evaluate expression
+  rpc EvaluateExpression(EvaluateExpressionRequest) returns (EvaluateExpressionResponse);
+
+  // Step execution
+  rpc StepExecution(StepExecutionRequest) returns (StepExecutionResponse);
+
+  // Continue execution
+  rpc ContinueExecution(ContinueExecutionRequest) returns (ContinueExecutionResponse);
+}
+
+message SetBreakpointRequest {
+  string script_name = 1;
+  int32 line = 2;
+  string condition = 3;  // Optional condition
+}
+
+message SetBreakpointResponse {
+  string breakpoint_id = 1;
+  bool success = 2;
+  string message = 3;
+}
+
+message ListBreakpointsRequest {
+  string script_name = 1;
+}
+
+message ListBreakpointsResponse {
+  repeated Breakpoint breakpoints = 1;
+}
+
+message Breakpoint {
+  string id = 1;
+  string script_name = 2;
+  int32 line = 3;
+  string condition = 4;
+  bool enabled = 5;
+  int32 hit_count = 6;
+}
+
+message ClearBreakpointRequest {
+  string breakpoint_id = 1;
+}
+
+message ClearBreakpointResponse {
+  bool success = 1;
+  string message = 2;
+}
+
+message GetCallStackRequest {
+  string execution_id = 1;
+}
+
+message GetCallStackResponse {
+  repeated StackFrame frames = 1;
+}
+
+message StackFrame {
+  int32 level = 1;
+  string function_name = 2;
+  string source = 3;
+  int32 line = 4;
+  repeated Variable locals = 5;
+}
+
+message GetLocalsRequest {
+  string execution_id = 1;
+  int32 frame_level = 2;
+}
+
+message GetLocalsResponse {
+  repeated Variable variables = 1;
+}
+
+message Variable {
+  string name = 1;
+  string type = 2;
+  string value = 3;
+  bool is_table = 4;
+  repeated Variable fields = 5;  // For tables
+}
+
+message EvaluateExpressionRequest {
+  string execution_id = 1;
+  string expression = 2;
+  int32 frame_level = 3;
+}
+
+message EvaluateExpressionResponse {
+  Variable result = 1;
+  bool success = 2;
+  string error = 3;
+}
+
+message StepExecutionRequest {
+  string execution_id = 1;
+  StepType step_type = 2;
+}
+
+enum StepType {
+  STEP_TYPE_OVER = 0;    // Step over
+  STEP_TYPE_INTO = 1;    // Step into
+  STEP_TYPE_OUT = 2;     // Step out
+  STEP_TYPE_CONTINUE = 3; // Continue to next breakpoint
+}
+
+message StepExecutionResponse {
+  bool hit_breakpoint = 1;
+  Breakpoint breakpoint = 2;
+  StackFrame current_frame = 3;
+  bool completed = 4;
+}
+
+message ContinueExecutionRequest {
+  string execution_id = 1;
+}
+
+message ContinueExecutionResponse {
+  bool completed = 2;
+  ExecutionResult result = 3;
+}
+
+message ExecutionResult {
+  string output = 1;
+  string error = 2;
+  google.protobuf.Duration duration = 3;
+}
+
+// ============================================================================
+// Lua Events and Notifications
+// ============================================================================
+
+// Service for subscribing to Lua events
+service LuaEventService {
+  // Subscribe to Lua events
+  rpc SubscribeEvents(SubscribeEventsRequest) returns (stream LuaEvent);
+
+  // Get recent events
+  rpc GetRecentEvents(GetRecentEventsRequest) returns (GetRecentEventsResponse);
+}
+
+message SubscribeEventsRequest {
+  repeated EventType event_types = 1;
+  string script_name = 2;  // Filter by script name
+  string vm_id = 3;        // Filter by VM ID
+}
+
+enum EventType {
+  EVENT_TYPE_UNKNOWN = 0;
+  EVENT_TYPE_SCRIPT_LOADED = 1;
+  EVENT_TYPE_SCRIPT_UNLOADED = 2;
+  EVENT_TYPE_SCRIPT_EXECUTED = 3;
+  EVENT_TYPE_FUNCTION_CALLED = 4;
+  EVENT_TYPE_ERROR_OCCURRED = 5;
+  EVENT_TYPE_VIOLATION_DETECTED = 6;
+  EVENT_TYPE_VM_CREATED = 7;
+  EVENT_TYPE_VM_DESTROYED = 8;
+  EVENT_TYPE_VM_ACQUIRED = 9;
+  EVENT_TYPE_VM_RELEASED = 10;
+}
+
+message LuaEvent {
+  string event_id = 1;
+  EventType type = 2;
+  google.protobuf.Timestamp timestamp = 3;
+
+  oneof payload {
+    ScriptLoadedEvent script_loaded = 10;
+    ScriptUnloadedEvent script_unloaded = 11;
+    ScriptExecutedEvent script_executed = 12;
+    FunctionCalledEvent function_called = 13;
+    ErrorOccurredEvent error_occurred = 14;
+    ViolationDetectedEvent violation_detected = 15;
+    VMEvent vm_event = 16;
+  }
+}
+
+message ScriptLoadedEvent {
+  string script_name = 1;
+  string version = 2;
+}
+
+message ScriptUnloadedEvent {
+  string script_name = 1;
+}
+
+message ScriptExecutedEvent {
+  string script_name = 1;
+  string function_name = 2;
+  string execution_id = 3;
+  google.protobuf.Duration duration = 4;
+  bool success = 5;
+}
+
+message FunctionCalledEvent {
+  string module_name = 1;
+  string function_name = 2;
+  string script_name = 3;
+  repeated string args = 4;  // String representation
+}
+
+message ErrorOccurredEvent {
+  string script_name = 1;
+  string function_name = 2;
+  string error_type = 3;
+  string error_message = 4;
+  string stack_trace = 5;
+}
+
+message ViolationDetectedEvent {
+  string script_name = 1;
+  string violation_type = 2;
+  string description = 3;
+  bool blocked = 4;
+}
+
+message VMEvent {
+  enum VMEventType {
+    VM_EVENT_CREATED = 0;
+    VM_EVENT_DESTROYED = 1;
+    VM_EVENT_ACQUIRED = 2;
+    VM_EVENT_RELEASED = 3;
+  }
+  VMEventType vm_event_type = 1;
+  string vm_id = 2;
+}
+
+message GetRecentEventsRequest {
+  EventType type = 1;
+  google.protobuf.Timestamp since = 2;
+  int32 limit = 3;
+}
+
+message GetRecentEventsResponse {
+  repeated LuaEvent events = 1;
+  int32 total_count = 2;
+}

@@ -1,0 +1,687 @@
+syntax = "proto3";
+
+package moonbunny.v1;
+
+option go_package = "shodow/moonbunny/proto";
+
+import "google/protobuf/empty.proto";
+import "google/protobuf/timestamp.proto";
+import "google/protobuf/duration.proto";
+
+// ============================================================================
+// Common Types
+// ============================================================================
+
+// Health status of the server
+enum HealthStatus {
+  HEALTH_STATUS_UNKNOWN = 0;
+  HEALTH_STATUS_SERVING = 1;
+  HEALTH_STATUS_NOT_SERVING = 2;
+  HEALTH_STATUS_DEGRADED = 3;
+}
+
+// Execution status
+enum ExecutionStatus {
+  EXECUTION_STATUS_UNKNOWN = 0;
+  EXECUTION_STATUS_PENDING = 1;
+  EXECUTION_STATUS_RUNNING = 2;
+  EXECUTION_STATUS_COMPLETED = 3;
+  EXECUTION_STATUS_FAILED = 4;
+  EXECUTION_STATUS_CANCELLED = 5;
+  EXECUTION_STATUS_TIMEOUT = 6;
+}
+
+// Script metadata
+message ScriptMetadata {
+  string name = 1;
+  string version = 2;
+  string author = 3;
+  string description = 4;
+  google.protobuf.Timestamp created_at = 5;
+  google.protobuf.Timestamp updated_at = 6;
+  string hash = 7;
+  int64 size_bytes = 8;
+  repeated string dependencies = 9;
+  map<string, string> tags = 10;
+}
+
+// Script information
+message ScriptInfo {
+  string name = 1;
+  ScriptMetadata metadata = 2;
+  bool loaded = 3;
+  google.protobuf.Timestamp loaded_at = 4;
+  repeated string exports = 5; // Exported functions
+}
+
+// Execution result
+message ExecutionResult {
+  ExecutionStatus status = 1;
+  string output = 2;
+  string error = 3;
+  google.protobuf.Duration execution_time = 4;
+  int64 memory_used_bytes = 5;
+  google.protobuf.Timestamp started_at = 6;
+  google.protobuf.Timestamp completed_at = 7;
+  map<string, string> metrics = 8;
+}
+
+// ============================================================================
+// Script Service
+// ============================================================================
+
+// Service for managing Lua scripts
+service ScriptService {
+  // List all available scripts
+  rpc ListScripts(ListScriptsRequest) returns (ListScriptsResponse) {
+  }
+
+  // Load a new script
+  rpc LoadScript(LoadScriptRequest) returns (LoadScriptResponse) {
+  }
+
+  // Unload a script from memory
+  rpc UnloadScript(UnloadScriptRequest) returns (UnloadScriptResponse) {
+  }
+
+  // Reload a script (hot reload)
+  rpc ReloadScript(ReloadScriptRequest) returns (ReloadScriptResponse) {
+  }
+
+  // Get detailed information about a script
+  rpc GetScriptInfo(GetScriptInfoRequest) returns (GetScriptInfoResponse) {
+  }
+
+  // Stream script updates (e.g., when scripts are loaded/unloaded)
+  rpc StreamScriptUpdates(google.protobuf.Empty) returns (stream ScriptUpdateEvent);
+
+  // Validate a script without loading it
+  rpc ValidateScript(ValidateScriptRequest) returns (ValidateScriptResponse) {
+  }
+}
+
+message ListScriptsRequest {
+  string filter = 1;      // Filter by name pattern
+  bool loaded_only = 2;   // Return only loaded scripts
+  int32 page_size = 3;    // Page size for pagination
+  string page_token = 4;  // Pagination token
+}
+
+message ListScriptsResponse {
+  repeated ScriptInfo scripts = 1;
+  int32 total_count = 2;
+  string next_page_token = 3;
+}
+
+message LoadScriptRequest {
+  string name = 1;
+  string source = 2;         // Lua source code
+  string path = 3;           // Path to load from (alternative to source)
+  map<string, string> metadata = 4;
+  bool load_dependencies = 5; // Auto-load dependencies
+}
+
+message LoadScriptResponse {
+  ScriptInfo script = 1;
+  bool success = 2;
+  string message = 3;
+}
+
+message UnloadScriptRequest {
+  string name = 1;
+}
+
+message UnloadScriptResponse {
+  bool success = 1;
+  string message = 2;
+}
+
+message ReloadScriptRequest {
+  string name = 1;
+}
+
+message ReloadScriptResponse {
+  ScriptInfo script = 1;
+  bool success = 2;
+  string message = 3;
+}
+
+message GetScriptInfoRequest {
+  string name = 1;
+}
+
+message GetScriptInfoResponse {
+  ScriptInfo script = 1;
+}
+
+message ScriptUpdateEvent {
+  enum EventType {
+    EVENT_TYPE_LOADED = 0;
+    EVENT_TYPE_UNLOADED = 1;
+    EVENT_TYPE_RELOADED = 2;
+    EVENT_TYPE_MODIFIED = 3;
+  }
+  EventType event_type = 1;
+  string script_name = 2;
+  ScriptInfo script_info = 3;
+  google.protobuf.Timestamp timestamp = 4;
+}
+
+message ValidateScriptRequest {
+  string name = 1;
+  string source = 2;
+  string path = 3;
+}
+
+message ValidateScriptResponse {
+  bool valid = 1;
+  repeated SyntaxError errors = 2;
+  repeated string warnings = 3;
+}
+
+message SyntaxError {
+  int32 line = 1;
+  int32 column = 2;
+  string message = 3;
+}
+
+// ============================================================================
+// Execution Service
+// ============================================================================
+
+// Service for executing Lua code
+service ExecutionService {
+  // Execute a Lua script or function
+  rpc Execute(ExecuteRequest) returns (ExecuteResponse) {
+  }
+
+  // Stream execution output in real-time
+  rpc ExecuteStream(ExecuteRequest) returns (stream ExecuteStreamResponse);
+
+  // Execute multiple scripts in parallel
+  rpc ExecuteBatch(ExecuteBatchRequest) returns (ExecuteBatchResponse);
+
+  // Cancel a running execution
+  rpc CancelExecution(CancelExecutionRequest) returns (CancelExecutionResponse) {
+  }
+
+  // Get execution status
+  rpc GetExecutionStatus(GetExecutionStatusRequest) returns (GetExecutionStatusResponse) {
+  }
+
+  // List recent executions
+  rpc ListExecutions(ListExecutionsRequest) returns (ListExecutionsResponse) {
+  }
+}
+
+message ExecuteRequest {
+  // Either script_name or source must be provided
+  string script_name = 1;
+  string source = 2;
+
+  // Function to call (if not provided, runs the entire script)
+  string function_name = 3;
+
+  // Arguments to pass to the function
+  repeated string args = 4;
+
+  // Environment variables
+  map<string, string> environment = 5;
+
+  // Execution options
+  ExecutionOptions options = 6;
+
+  // Security policy override (requires admin permission)
+  string policy_override = 7;
+}
+
+message ExecutionOptions {
+  google.protobuf.Duration timeout = 1;  // Execution timeout
+  int64 max_memory_mb = 2;               // Max memory in MB
+  bool enable_network = 3;               // Enable network access
+  repeated string allowed_modules = 4;   // Allowed Lua modules
+  bool capture_output = 5;               // Capture stdout/stderr
+  bool capture_metrics = 6;              // Capture performance metrics
+  bool dry_run = 7;                      // Validate but don't execute
+}
+
+message ExecuteResponse {
+  string execution_id = 1;
+  ExecutionResult result = 2;
+  string request_id = 3;
+}
+
+message ExecuteStreamResponse {
+  enum StreamType {
+    STREAM_TYPE_OUTPUT = 0;       // stdout/stderr
+    STREAM_TYPE_PROGRESS = 1;     // Progress update
+    STREAM_TYPE_METRIC = 2;       // Performance metric
+    STREAM_TYPE_STATUS = 3;       // Status change
+    STREAM_TYPE_ERROR = 4;        // Error message
+    STREAM_TYPE_COMPLETE = 5;    // Execution complete
+  }
+  StreamType type = 1;
+  string data = 2;               // Output or message data
+  map<string, string> metadata = 3;
+  google.protobuf.Timestamp timestamp = 4;
+  ExecutionResult final_result = 5;  // Only for STREAM_TYPE_COMPLETE
+}
+
+message ExecuteBatchRequest {
+  repeated ExecuteRequest requests = 1;
+  ExecutionOptions common_options = 2;  // Applied to all requests
+  int32 max_parallel = 3;              // Max parallel executions
+}
+
+message ExecuteBatchResponse {
+  repeated ExecuteResponse responses = 1;
+  int32 successful = 2;
+  int32 failed = 3;
+  google.protobuf.Duration total_time = 4;
+}
+
+message CancelExecutionRequest {
+  string execution_id = 1;
+  bool force = 2;  // Force kill the VM
+}
+
+message CancelExecutionResponse {
+  bool success = 1;
+  string message = 2;
+}
+
+message GetExecutionStatusRequest {
+  string execution_id = 1;
+}
+
+message GetExecutionStatusResponse {
+  string execution_id = 1;
+  ExecutionStatus status = 2;
+  google.protobuf.Duration elapsed_time = 3;
+  google.protobuf.Timestamp started_at = 4;
+  string script_name = 5;
+  string function_name = 6;
+  string output_preview = 7;  // Last N characters of output
+}
+
+message ListExecutionsRequest {
+  string script_name = 1;      // Filter by script name
+  ExecutionStatus status = 2;  // Filter by status
+  google.protobuf.Timestamp since = 3;   // Filter by start time
+  int32 page_size = 4;
+  string page_token = 5;
+}
+
+message ListExecutionsResponse {
+  repeated ExecutionSummary executions = 1;
+  int32 total_count = 2;
+  string next_page_token = 3;
+}
+
+message ExecutionSummary {
+  string execution_id = 1;
+  string script_name = 2;
+  ExecutionStatus status = 3;
+  google.protobuf.Timestamp started_at = 4;
+  google.protobuf.Duration duration = 5;
+  bool succeeded = 6;
+}
+
+// ============================================================================
+// Status Service
+// ============================================================================
+
+// Service for server health and statistics
+service StatusService {
+  // Get server health
+  rpc GetHealth(HealthRequest) returns (HealthResponse) {
+  }
+
+  // Get server statistics
+  rpc GetStats(StatsRequest) returns (StatsResponse) {
+  }
+
+  // Get VM pool statistics
+  rpc GetVMStats(VMStatsRequest) returns (VMStatsResponse) {
+  }
+
+  // Get execution statistics
+  rpc GetExecutionStats(ExecutionStatsRequest) returns (ExecutionStatsResponse) {
+  }
+
+  // Get server version and build info
+  rpc GetVersion(google.protobuf.Empty) returns (VersionResponse) {
+  }
+}
+
+message HealthRequest {
+  bool check_dependencies = 1;  // Check external dependencies
+}
+
+message HealthResponse {
+  HealthStatus status = 1;
+  string version = 2;
+  google.protobuf.Timestamp timestamp = 3;
+  repeated HealthCheck checks = 4;
+  string message = 5;
+}
+
+message HealthCheck {
+  string name = 1;
+  HealthStatus status = 2;
+  string message = 3;
+  google.protobuf.Duration latency = 4;
+}
+
+message StatsRequest {
+  google.protobuf.Duration time_window = 1;  // Time window for stats
+}
+
+message StatsResponse {
+  ServerStats server = 1;
+  VMStats vm = 2;
+  ExecutionStats executions = 3;
+  google.protobuf.Timestamp window_start = 4;
+  google.protobuf.Timestamp window_end = 5;
+}
+
+message ServerStats {
+  google.protobuf.Timestamp uptime = 1;
+  int64 total_requests = 2;
+  int64 active_connections = 3;
+  int64 error_count = 4;
+  double cpu_usage_percent = 5;
+  int64 memory_used_mb = 6;
+  int64 goroutines = 7;
+}
+
+message VMStats {
+  int32 pool_size = 1;           // Total VMs in pool
+  int32 available = 2;           // Available VMs
+  int32 in_use = 3;              // VMs currently in use
+  int64 total_acquisitions = 4;
+  int64 total_releases = 5;
+  google.protobuf.Timestamp stats_since = 6;
+}
+
+message ExecutionStats {
+  int64 total_executions = 1;
+  int64 successful = 2;
+  int64 failed = 3;
+  int64 cancelled = 4;
+  int64 timeout = 5;
+  map<string, int64> scripts_executed = 6;  // Script name -> count
+}
+
+message VMStatsRequest {
+  // No parameters required
+}
+
+message VMStatsResponse {
+  int32 pool_size = 1;           // Total VMs in pool
+  int32 available = 2;           // Available VMs
+  int32 in_use = 3;              // VMs currently in use
+  google.protobuf.Duration avg_acquire_time = 4;
+  google.protobuf.Duration avg_execution_time = 5;
+  google.protobuf.Duration max_execution_time = 6;
+  int64 total_acquisitions = 7;
+  int64 total_releases = 8;
+  google.protobuf.Timestamp stats_since = 9;
+}
+
+message ExecutionStatsRequest {
+  google.protobuf.Duration time_window = 1;
+}
+
+message ExecutionStatsResponse {
+  int64 total_executions = 1;
+  int64 successful = 2;
+  int64 failed = 3;
+  int64 cancelled = 4;
+  int64 timeout = 5;
+  google.protobuf.Duration avg_execution_time = 6;
+  google.protobuf.Duration p50_execution_time = 7;
+  google.protobuf.Duration p95_execution_time = 8;
+  google.protobuf.Duration p99_execution_time = 9;
+  map<string, int64> scripts_executed = 10;  // Script name -> count
+  repeated ErrorCount top_errors = 11;
+}
+
+message ErrorCount {
+  string error_type = 1;
+  int64 count = 2;
+  string last_occurred = 3;
+}
+
+message VersionResponse {
+  string version = 1;
+  string git_commit = 2;
+  string build_date = 3;
+  string go_version = 4;
+  repeated string dependencies = 5;
+}
+
+// ============================================================================
+// Tool Registry Service
+// ============================================================================
+
+// Service for managing MCP tools
+service ToolRegistryService {
+  // List all registered tools
+  rpc ListTools(ListToolsRequest) returns (ListToolsResponse) {
+  }
+
+  // Get tool details
+  rpc GetToolDetails(GetToolDetailsRequest) returns (GetToolDetailsResponse) {
+  }
+
+  // Register a new tool
+  rpc RegisterTool(RegisterToolRequest) returns (RegisterToolResponse) {
+  }
+
+  // Unregister a tool
+  rpc UnregisterTool(UnregisterToolRequest) returns (UnregisterToolResponse) {
+  }
+
+  // Call a tool directly (bypassing MCP)
+  rpc CallTool(CallToolRequest) returns (CallToolResponse) {
+  }
+}
+
+message ListToolsRequest {
+  string category = 1;       // Filter by category
+  string script_name = 2;   // Filter by source script
+  bool enabled_only = 3;    // Return only enabled tools
+}
+
+message ListToolsResponse {
+  repeated ToolInfo tools = 1;
+  int32 total_count = 2;
+}
+
+message ToolInfo {
+  string name = 1;
+  string description = 2;
+  string category = 3;
+  string script_name = 4;
+  string function_name = 5;
+  bool enabled = 6;
+  google.protobuf.Timestamp registered_at = 7;
+}
+
+message GetToolDetailsRequest {
+  string name = 1;
+}
+
+message GetToolDetailsResponse {
+  ToolInfo info = 1;
+  string input_schema = 2;   // JSON Schema for input validation
+  string output_schema = 3;  // JSON Schema for output
+  map<string, string> examples = 4;
+}
+
+message RegisterToolRequest {
+  string name = 1;
+  string description = 2;
+  string category = 3;
+  string script_name = 4;
+  string function_name = 5;
+  string input_schema = 6;
+  bool enabled = 7;
+  map<string, string> metadata = 8;
+}
+
+message RegisterToolResponse {
+  ToolInfo tool = 1;
+  bool success = 2;
+  string message = 3;
+}
+
+message UnregisterToolRequest {
+  string name = 1;
+}
+
+message UnregisterToolResponse {
+  bool success = 1;
+  string message = 2;
+}
+
+message CallToolRequest {
+  string name = 1;
+  map<string, string> arguments = 2;
+  ExecutionOptions options = 3;
+}
+
+message CallToolResponse {
+  string result = 1;
+  bool success = 2;
+  string error = 3;
+  google.protobuf.Duration execution_time = 4;
+}
+
+// ============================================================================
+// Policy Service
+// ============================================================================
+
+// Service for managing security policies
+service PolicyService {
+  // Get current policy
+  rpc GetPolicy(GetPolicyRequest) returns (GetPolicyResponse) {
+  }
+
+  // List all policies
+  rpc ListPolicies(ListPoliciesRequest) returns (ListPoliciesResponse) {
+  }
+
+  // Create or update a policy
+  rpc SetPolicy(SetPolicyRequest) returns (SetPolicyResponse) {
+  }
+
+  // Delete a policy
+  rpc DeletePolicy(DeletePolicyRequest) returns (DeletePolicyResponse) {
+  }
+
+  // Get policy audit log
+  rpc GetPolicyAuditLog(GetPolicyAuditLogRequest) returns (GetPolicyAuditLogResponse) {
+  }
+}
+
+message GetPolicyRequest {
+  string name = 1;
+}
+
+message GetPolicyResponse {
+  SecurityPolicy policy = 1;
+}
+
+message ListPoliciesRequest {
+  string filter = 1;
+  bool active_only = 2;
+}
+
+message ListPoliciesResponse {
+  repeated PolicySummary policies = 1;
+  int32 total_count = 2;
+}
+
+message PolicySummary {
+  string name = 1;
+  string description = 2;
+  bool active = 3;
+  google.protobuf.Timestamp updated_at = 4;
+}
+
+message SecurityPolicy {
+  string name = 1;
+  string description = 2;
+  bool active = 3;
+  google.protobuf.Timestamp created_at = 4;
+  google.protobuf.Timestamp updated_at = 5;
+
+  // Execution limits
+  google.protobuf.Duration max_execution_time = 10;
+  int64 max_memory_mb = 11;
+
+  // Module restrictions
+  repeated string allowed_modules = 20;
+  repeated string blocked_modules = 21;
+
+  // Resource limits
+  int32 max_file_operations = 30;
+  int32 max_network_connections = 31;
+  bool allow_network_access = 32;
+
+  // Security settings
+  bool allow_debug = 40;
+  bool allow_package_loading = 41;
+  bool allow_require = 42;
+
+  // Sandbox settings
+  bool enable_sandbox = 50;
+  bool restrict_filesystem = 51;
+  bool restrict_network = 52;
+
+  // Custom rules
+  map<string, string> custom_rules = 60;
+}
+
+message SetPolicyRequest {
+  string name = 1;
+  SecurityPolicy policy = 2;
+  bool dry_run = 3;  // Validate without applying
+}
+
+message SetPolicyResponse {
+  bool success = 1;
+  string message = 2;
+  repeated string warnings = 3;
+}
+
+message DeletePolicyRequest {
+  string name = 1;
+}
+
+message DeletePolicyResponse {
+  bool success = 1;
+  string message = 2;
+}
+
+message GetPolicyAuditLogRequest {
+  string name = 1;
+  google.protobuf.Timestamp since = 2;
+  int32 limit = 3;
+}
+
+message GetPolicyAuditLogResponse {
+  repeated PolicyAuditEntry entries = 1;
+}
+
+message PolicyAuditEntry {
+  google.protobuf.Timestamp timestamp = 1;
+  string action = 2;
+  string script_name = 3;
+  string violation_type = 4;
+  string message = 5;
+  bool blocked = 6;
+  string user = 7;
+}

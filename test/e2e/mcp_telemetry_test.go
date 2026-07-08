@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 
 	pb "shodow/moonbunny/proto"
 )
@@ -73,13 +74,17 @@ func TestMCPSSEHandshake(t *testing.T) {
 	requireReady(t)
 	// /sse emits only the "connected" greeting today (verified in source).
 	// Assert the handshake; do not expect tool-result push.
-	resp, err := http.Get(mcpBase() + "/sse")
+	client := &http.Client{Timeout: 5 * time.Second}
+	resp, err := client.Get(mcpBase() + "/sse")
 	if err != nil {
 		t.Fatalf("sse: %v", err)
 	}
 	defer resp.Body.Close()
 	buf := make([]byte, 256)
-	n, _ := resp.Body.Read(buf)
+	n, err := resp.Body.Read(buf)
+	if err != nil && n == 0 {
+		t.Fatalf("sse read: %v", err)
+	}
 	if !strings.Contains(string(buf[:n]), "event: connected") {
 		t.Fatalf("sse did not send connected greeting: %q", string(buf[:n]))
 	}
@@ -109,11 +114,20 @@ func contains(slice []string, s string) bool {
 // mcpContentText extracts text from a tools/call response map.
 func mcpContentText(t *testing.T, out map[string]any) string {
 	t.Helper()
-	content, _ := out["content"].([]any)
+	content, ok := out["content"].([]any)
+	if !ok {
+		t.Fatalf("content not a slice: %T", out["content"])
+	}
 	if len(content) == 0 {
 		t.Fatalf("no content in MCP response: %+v", out)
 	}
-	first, _ := content[0].(map[string]any)
-	text, _ := first["text"].(string)
+	first, ok := content[0].(map[string]any)
+	if !ok {
+		t.Fatalf("content entry not a map: %T", content[0])
+	}
+	text, ok := first["text"].(string)
+	if !ok {
+		t.Fatalf("content[0] has no text field")
+	}
 	return text
 }

@@ -1,6 +1,7 @@
 package grpc_test
 
 import (
+	"io"
 	"testing"
 
 	"google.golang.org/grpc/codes"
@@ -149,5 +150,50 @@ func TestStats(t *testing.T) {
 	}
 	if es.AvgExecutionTime == nil {
 		t.Fatal("expected non-nil avg execution time")
+	}
+}
+
+func TestExecuteStream(t *testing.T) {
+	ctx, conn := newTestClient(t)
+	c := pb.NewExecutionServiceClient(conn)
+
+	stream, err := c.ExecuteStream(ctx, &pb.ExecuteRequest{
+		Source: `print("line1") print("line2") print("line3")`,
+	})
+	if err != nil {
+		t.Fatalf("ExecuteStream: %v", err)
+	}
+
+	var msgs []*pb.ExecuteStreamResponse
+	for {
+		m, err := stream.Recv()
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			t.Fatalf("Recv: %v", err)
+		}
+		msgs = append(msgs, m)
+	}
+
+	// Expect three OUTPUT events followed by one COMPLETE.
+	outputs := 0
+	for _, m := range msgs {
+		if m.Type == pb.ExecuteStreamResponse_STREAM_TYPE_OUTPUT {
+			outputs++
+		}
+	}
+	if outputs != 3 {
+		t.Fatalf("expected 3 OUTPUT messages, got %d", outputs)
+	}
+	if len(msgs) == 0 || msgs[len(msgs)-1].Type != pb.ExecuteStreamResponse_STREAM_TYPE_COMPLETE {
+		t.Fatalf("expected final COMPLETE message, got %+v", msgs)
+	}
+	last := msgs[len(msgs)-1]
+	if last.FinalResult == nil || last.FinalResult.Status != pb.ExecutionStatus_EXECUTION_STATUS_COMPLETED {
+		t.Fatalf("bad final result: %+v", last.FinalResult)
+	}
+	if last.FinalResult.Output != "line1\nline2\nline3\n" {
+		t.Fatalf("final output = %q", last.FinalResult.Output)
 	}
 }

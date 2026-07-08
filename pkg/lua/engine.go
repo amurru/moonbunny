@@ -22,6 +22,17 @@ type Engine struct {
 	L      *lua.LState
 	mu     sync.Mutex
 	output *bytes.Buffer
+	sink   func(string)
+}
+
+// SetOutputSink installs a callback invoked for each captured output line
+// (in addition to the internal buffer). Pass nil to remove it. The callback is
+// called synchronously from within the VM under the engine lock, so it must not
+// block. Used by streaming execution (gRPC ExecuteStream).
+func (e *Engine) SetOutputSink(fn func(string)) {
+	e.mu.Lock()
+	e.sink = fn
+	e.mu.Unlock()
 }
 
 func NewEngine() (*Engine, error) {
@@ -49,8 +60,11 @@ func (e *Engine) installPrintCapture() {
 		// No lock here: print only fires during DoString/PCall, which already
 		// run under e.mu (see Execute / CallFunction). Taking it again would
 		// self-deadlock since sync.Mutex is not reentrant.
-		e.output.WriteString(strings.Join(parts, "\t"))
-		e.output.WriteString("\n")
+		line := strings.Join(parts, "\t") + "\n"
+		e.output.WriteString(line)
+		if e.sink != nil {
+			e.sink(line)
+		}
 		return 0
 	}
 	e.L.SetGlobal("print", e.L.NewFunction(printFn))

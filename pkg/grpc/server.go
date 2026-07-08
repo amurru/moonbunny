@@ -357,6 +357,80 @@ func (s *Server) Execute(_ context.Context, req *pb.ExecuteRequest) (*pb.Execute
 	return s.executeOne(req), nil
 }
 
+// ExecuteStream runs a script and streams captured output line-by-line as OUTPUT
+// events, finishing with a single COMPLETE event carrying the full result. If the
+// client is slow, intermediate lines are dropped (the COMPLETE event always has
+// the complete output). Function-call streaming is not supported: requests with
+// FunctionName run as the whole script.
+func (s *Server) ExecuteStream(req *pb.ExecuteRequest, stream pb.ExecutionService_ExecuteStreamServer) error {
+	source, err := s.resolveSource(req.ScriptName, req.Source, "")
+	if err != nil {
+		return err
+	}
+
+	for k, v := range req.Environment {
+		s.engine.SetGlobal(k, v)
+	}
+
+	lines := make(chan string, 64)
+	type runResult struct {
+		output string
+		err    error
+	}
+	resCh := make(chan runResult, 1)
+
+	s.engine.SetOutputSink(func(line string) {
+		select {
+		case lines <- line:
+		default:
+		}
+	})
+	defer s.engine.SetOutputSink(nil)
+
+	execID := fmt.Sprintf("exec-%d", time.Now().UnixNano())
+	start := time.Now()
+
+	go func() {
+		out, err := s.engine.Execute(source)
+		close(lines)
+		resCh <- runResult{out, err}
+	}()
+
+	for line := range lines {
+		if err := stream.Send(&pb.ExecuteStreamResponse{
+			Type:      pb.ExecuteStreamResponse_STREAM_TYPE_OUTPUT,
+			Data:      line,
+			Timestamp: timestamppb.Now(),
+		}); err != nil {
+			return err
+		}
+	}
+
+	res := <-resCh
+	result := &pb.ExecutionResult{
+		StartedAt:     timestamppb.New(start),
+		CompletedAt:   timestamppb.Now(),
+		ExecutionTime: durationpb.New(time.Since(start)),
+	}
+	if res.err != nil {
+		result.Status = pb.ExecutionStatus_EXECUTION_STATUS_FAILED
+		result.Error = res.err.Error()
+		s.log(remote.LevelError, fmt.Sprintf("stream failed (%s): %v", req.ScriptName, res.err))
+	} else {
+		result.Status = pb.ExecutionStatus_EXECUTION_STATUS_COMPLETED
+		result.Output = res.output
+		s.log(remote.LevelInfo, fmt.Sprintf("streamed (%s) in %s", req.ScriptName, time.Since(start)))
+	}
+
+	s.record(execID, req, result, start)
+
+	return stream.Send(&pb.ExecuteStreamResponse{
+		Type:        pb.ExecuteStreamResponse_STREAM_TYPE_COMPLETE,
+		Timestamp:   timestamppb.Now(),
+		FinalResult: result,
+	})
+}
+
 // ExecuteBatch runs each request in sequence (the engine is a single VM) and
 // aggregates the counts.
 func (s *Server) ExecuteBatch(_ context.Context, req *pb.ExecuteBatchRequest) (*pb.ExecuteBatchResponse, error) {

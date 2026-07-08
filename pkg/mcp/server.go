@@ -12,11 +12,24 @@ import (
 	"shodow/moonbunny/pkg/lua"
 )
 
+// ToolRegistry is an in-process source of registered Lua tools. It is
+// implemented by the gRPC server (pkg/grpc.Server) and injected at
+// construction so MCP can advertise and invoke the same tool catalog the gRPC
+// ToolRegistryService exposes. A nil registry means only the built-in
+// execute_lua tool is advertised. The interface uses primitive types only, so
+// this package does not need to depend on gRPC or proto types.
+type ToolRegistry interface {
+	RegisteredToolNames() []string
+	RegisteredTool(name string) (description, inputSchema string, ok bool)
+	CallRegisteredTool(name string, args map[string]string) (result string, err error)
+}
+
 // Server is the MCP (Model Context Protocol) HTTP/SSE server. It exposes the
 // embedded Lua engine to AI agents via the tools/call method.
 type Server struct {
 	cfg      *config.Config
 	engine   *lua.Engine
+	registry ToolRegistry
 	server   *http.Server
 	commands chan string
 	mu       sync.RWMutex
@@ -28,7 +41,7 @@ type Command struct {
 	Params map[string]interface{} `json:"params"`
 }
 
-func NewServer(cfg *config.Config) (*Server, error) {
+func NewServer(cfg *config.Config, registry ToolRegistry) (*Server, error) {
 	engine, err := lua.NewEngine()
 	if err != nil {
 		return nil, fmt.Errorf("create lua engine: %w", err)
@@ -40,6 +53,7 @@ func NewServer(cfg *config.Config) (*Server, error) {
 	return &Server{
 		cfg:      cfg,
 		engine:   engine,
+		registry: registry,
 		commands: make(chan string, 1000),
 	}, nil
 }
@@ -160,9 +174,10 @@ func (s *Server) handleCommand(cmd *Command) map[string]interface{} {
 	}
 }
 
-// listTools returns the catalog of tools the agent can call.
+// listTools returns the catalog of tools the agent can call: the built-in
+// execute_lua tool plus every enabled tool from the registry (if one is wired).
 func (s *Server) listTools() []interface{} {
-	return []interface{}{
+	tools := []interface{}{
 		map[string]interface{}{
 			"name":        "execute_lua",
 			"description": "Execute Lua source code on the embedded VM and return captured output.",
@@ -178,12 +193,59 @@ func (s *Server) listTools() []interface{} {
 			},
 		},
 	}
+
+	if s.registry != nil {
+		for _, name := range s.registry.RegisteredToolNames() {
+			desc, inputSchema, ok := s.registry.RegisteredTool(name)
+			if !ok {
+				continue
+			}
+			tools = append(tools, map[string]interface{}{
+				"name":        name,
+				"description": desc,
+				"inputSchema": parseInputSchema(inputSchema),
+			})
+		}
+	}
+
+	return tools
 }
 
-// callTool runs the tools/call method. Execution errors are returned as a
-// result with isError=true (per MCP); missing/invalid parameters are returned
-// as a protocol error.
+// parseInputSchema turns a stored JSON Schema string into the object shape MCP
+// expects for inputSchema. Falls back to a permissive {"type":"object"} schema
+// when the stored value is empty or not valid JSON.
+func parseInputSchema(stored string) interface{} {
+	if stored != "" {
+		var schema map[string]interface{}
+		if err := json.Unmarshal([]byte(stored), &schema); err == nil {
+			return schema
+		}
+	}
+	return map[string]interface{}{"type": "object"}
+}
+
+// callTool runs the tools/call method. If params carries a registered tool
+// "name", it is routed to the registry; otherwise the "source" parameter runs
+// inline Lua. Execution errors are returned as a result with isError=true (per
+// MCP); missing/invalid parameters are returned as a protocol error.
 func (s *Server) callTool(params map[string]interface{}) map[string]interface{} {
+	if name, _ := params["name"].(string); name != "" && s.registry != nil {
+		args := toStringMap(params["arguments"])
+		result, err := s.registry.CallRegisteredTool(name, args)
+		text := result
+		isError := false
+		if err != nil {
+			text = err.Error()
+			isError = true
+		}
+		return map[string]interface{}{
+			"content": []interface{}{
+				map[string]interface{}{"type": "text", "text": text},
+			},
+			"isError": isError,
+		}
+	}
+
 	source, _ := params["source"].(string)
 	if source == "" {
 		return map[string]interface{}{"error": "missing or empty 'source' parameter"}
@@ -203,4 +265,19 @@ func (s *Server) callTool(params map[string]interface{}) map[string]interface{} 
 		},
 		"isError": isError,
 	}
+}
+
+// toStringMap coerces an MCP arguments value (a map[string]interface{}) into
+// the map[string]string the Lua tool-call path expects. Non-string values are
+// formatted with fmt's default %v.
+func toStringMap(v interface{}) map[string]string {
+	out := map[string]string{}
+	m, ok := v.(map[string]interface{})
+	if !ok {
+		return out
+	}
+	for k, val := range m {
+		out[k] = fmt.Sprintf("%v", val)
+	}
+	return out
 }

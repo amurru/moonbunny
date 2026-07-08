@@ -28,16 +28,16 @@ Implemented and tested (race-clean):
 | `ScriptService` | List, Load, Unload, Reload, GetInfo, Validate |
 | `ExecutionService` | Execute, ExecuteBatch, ExecuteStream (real-time), GetExecutionStatus, ListExecutions |
 | `StatusService` | GetHealth, GetVersion, GetStats, GetVMStats, GetExecutionStats |
-| MCP | `initialize`, `tools/list`, `tools/call` (runs Lua) |
+| `ToolRegistryService` | ListTools, GetToolDetails, RegisterTool, UnregisterTool, CallTool (named-arg Lua tools; registered tools also surface in MCP `tools/list`) |
+| MCP | `initialize`, `tools/list` (built-in `execute_lua` + registered tools), `tools/call` (by name or inline source) |
 | Config | MBXC pack/unpack, JSON file persistence, dotted-key get/set |
 | xiaotu | set, get, show, validate, pack, unpack |
 | Security | mTLS transport, `-gen-cert` CA + server cert generation |
 
 Not yet implemented (defined in proto, return `Unimplemented` or are deferred):
-`CancelExecution`, `StreamScriptUpdates`, `ToolRegistryService`,
-`PolicyService`, and all services in `proto/lua/` (VM pool, sandbox, debugger,
-events). `xiaotu configure` (interactive) is a stub - use the individual
-subcommands.
+`CancelExecution`, `StreamScriptUpdates`, `PolicyService`, and all services in
+`proto/lua/` (VM pool, sandbox, debugger, events). `xiaotu configure`
+(interactive) is a stub - use the individual subcommands.
 
 ## Quick start
 
@@ -192,6 +192,10 @@ curl -s -X POST http://localhost:50052/ -d '{"method":"tools/list"}'
 curl -s -X POST http://localhost:50052/ \
   -d '{"method":"tools/call","params":{"source":"print(2+2)"}}'
 # -> {"content":[{"type":"text","text":"4\n"}],"isError":false}
+
+# Call a tool registered via the gRPC ToolRegistryService (by name + arguments)
+curl -s -X POST http://localhost:50052/ \
+  -d '{"method":"tools/call","params":{"name":"add","arguments":{"a":"2","b":"3"}}}'
 ```
 
 An SSE stream is available at `http://localhost:50052/sse`.

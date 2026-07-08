@@ -1,7 +1,7 @@
 // Package grpc implements moonbunny's gRPC server. It hosts the ScriptService,
-// ExecutionService, and StatusService defined in proto/moonbunny.proto, backed
-// by an embedded Lua engine. The remaining generated services
-// (ToolRegistryService, PolicyService) are intentionally not registered yet.
+// ExecutionService, StatusService, and ToolRegistryService defined in
+// proto/moonbunny.proto, backed by an embedded Lua engine. The remaining
+// generated service (PolicyService) is intentionally not registered yet.
 package grpc
 
 import (
@@ -45,6 +45,7 @@ type Server struct {
 	pb.UnimplementedScriptServiceServer
 	pb.UnimplementedExecutionServiceServer
 	pb.UnimplementedStatusServiceServer
+	pb.UnimplementedToolRegistryServiceServer
 
 	cfg    *config.Config
 	engine *lua.Engine
@@ -54,6 +55,7 @@ type Server struct {
 	srv     *grpc.Server
 	mu      sync.RWMutex
 	scripts map[string]*storedScript
+	tools   map[string]*storedTool
 
 	startedAt time.Time
 	requests  int64 // atomic; total unary RPC invocations
@@ -95,6 +97,33 @@ type storedScript struct {
 	loaded time.Time
 }
 
+// storedTool is the registry entry for a registered tool. It references a
+// loaded script (by name) and the function within it that CallTool invokes.
+type storedTool struct {
+	name         string
+	description  string
+	category     string
+	scriptName   string
+	functionName string
+	inputSchema  string // JSON Schema string describing the tool's named args
+	outputSchema string // JSON Schema string for the result (not yet populated)
+	enabled      bool
+	metadata     map[string]string
+	registeredAt time.Time
+}
+
+func (t *storedTool) toProto() *pb.ToolInfo {
+	return &pb.ToolInfo{
+		Name:         t.name,
+		Description:  t.description,
+		Category:     t.category,
+		ScriptName:   t.scriptName,
+		FunctionName: t.functionName,
+		Enabled:      t.enabled,
+		RegisteredAt: timestamppb.New(t.registeredAt),
+	}
+}
+
 // SetLogger attaches a remote UDP logger for lifecycle/execution telemetry.
 // Safe to call with nil to disable remote logging.
 func (s *Server) SetLogger(l *remote.RemoteLogger) {
@@ -130,6 +159,7 @@ func NewServer(cfg *config.Config) (*Server, error) {
 		cfg:          cfg,
 		engine:       engine,
 		scripts:      make(map[string]*storedScript),
+		tools:        make(map[string]*storedTool),
 		startedAt:    time.Now(),
 		execCounters: execCounters{byScript: make(map[string]int64)},
 	}, nil
@@ -172,6 +202,7 @@ func (s *Server) NewGRPCServer() (*grpc.Server, error) {
 	pb.RegisterScriptServiceServer(g, s)
 	pb.RegisterExecutionServiceServer(g, s)
 	pb.RegisterStatusServiceServer(g, s)
+	pb.RegisterToolRegistryServiceServer(g, s)
 	return g, nil
 }
 
@@ -296,13 +327,26 @@ func (s *Server) UnloadScript(_ context.Context, req *pb.UnloadScriptRequest) (*
 	s.mu.Lock()
 	_, ok := s.scripts[req.Name]
 	delete(s.scripts, req.Name)
+	// Cascade: drop any tools that referenced the unloaded script so CallTool
+	// can never resolve a tool whose backing script is gone.
+	removed := 0
+	for tName, t := range s.tools {
+		if t.scriptName == req.Name {
+			delete(s.tools, tName)
+			removed++
+		}
+	}
 	s.mu.Unlock()
 	if !ok {
 		return nil, status.Errorf(codes.NotFound, "script %q not found", req.Name)
 	}
 	// Note: definitions already in the shared VM are not torn down; unloading
 	// only removes the script from the registry.
-	return &pb.UnloadScriptResponse{Success: true, Message: "unloaded"}, nil
+	msg := "unloaded"
+	if removed > 0 {
+		msg = fmt.Sprintf("unloaded; removed %d tool(s)", removed)
+	}
+	return &pb.UnloadScriptResponse{Success: true, Message: msg}, nil
 }
 
 func (s *Server) ReloadScript(_ context.Context, req *pb.ReloadScriptRequest) (*pb.ReloadScriptResponse, error) {
@@ -346,6 +390,220 @@ func (s *Server) ValidateScript(_ context.Context, req *pb.ValidateScriptRequest
 		}, nil
 	}
 	return &pb.ValidateScriptResponse{Valid: true}, nil
+}
+
+// ============================================================================
+// ToolRegistryService
+// ============================================================================
+
+// resolveTool looks up an enabled tool and the source of its backing script
+// under a read lock. Returns a gRPC status error (NotFound / FailedPrecondition)
+// if the tool is missing, disabled, or its script is no longer loaded. The
+// status error is also usable as a plain error by in-process callers (MCP).
+func (s *Server) resolveTool(name string) (*storedTool, string, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	t, ok := s.tools[name]
+	if !ok {
+		return nil, "", status.Errorf(codes.NotFound, "tool %q not found", name)
+	}
+	if !t.enabled {
+		return nil, "", status.Errorf(codes.FailedPrecondition, "tool %q is disabled", name)
+	}
+	sc, ok := s.scripts[t.scriptName]
+	if !ok {
+		return nil, "", status.Errorf(codes.FailedPrecondition, "script %q for tool %q is not loaded", t.scriptName, name)
+	}
+	return t, sc.source, nil
+}
+
+func (s *Server) RegisterTool(_ context.Context, req *pb.RegisterToolRequest) (*pb.RegisterToolResponse, error) {
+	if req.Name == "" {
+		return nil, status.Error(codes.InvalidArgument, "name is required")
+	}
+	if req.FunctionName == "" {
+		return nil, status.Error(codes.InvalidArgument, "function_name is required")
+	}
+	if req.ScriptName == "" {
+		return nil, status.Error(codes.InvalidArgument, "script_name is required (load the script first)")
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, exists := s.tools[req.Name]; exists {
+		return nil, status.Errorf(codes.AlreadyExists, "tool %q already registered", req.Name)
+	}
+	sc, ok := s.scripts[req.ScriptName]
+	if !ok {
+		return nil, status.Errorf(codes.FailedPrecondition, "script %q is not loaded; load it before registering a tool", req.ScriptName)
+	}
+	// Compile-check so a broken script fails registration early.
+	if err := s.engine.Validate(sc.source); err != nil {
+		return nil, status.Errorf(codes.InvalidArgument, "script %q does not compile: %v", req.ScriptName, err)
+	}
+
+	t := &storedTool{
+		name:         req.Name,
+		description:  req.Description,
+		category:     req.Category,
+		scriptName:   req.ScriptName,
+		functionName: req.FunctionName,
+		inputSchema:  req.InputSchema,
+		enabled:      req.Enabled,
+		metadata:     req.Metadata,
+		registeredAt: time.Now(),
+	}
+	s.tools[req.Name] = t
+	s.log(remote.LevelInfo, fmt.Sprintf("registered tool %q (script=%s fn=%s)", req.Name, req.ScriptName, req.FunctionName))
+	return &pb.RegisterToolResponse{Tool: t.toProto(), Success: true, Message: "registered"}, nil
+}
+
+func (s *Server) UnregisterTool(_ context.Context, req *pb.UnregisterToolRequest) (*pb.UnregisterToolResponse, error) {
+	if req.Name == "" {
+		return nil, status.Error(codes.InvalidArgument, "name is required")
+	}
+	s.mu.Lock()
+	_, ok := s.tools[req.Name]
+	delete(s.tools, req.Name)
+	s.mu.Unlock()
+	if !ok {
+		return nil, status.Errorf(codes.NotFound, "tool %q not found", req.Name)
+	}
+	s.log(remote.LevelInfo, fmt.Sprintf("unregistered tool %q", req.Name))
+	return &pb.UnregisterToolResponse{Success: true, Message: "unregistered"}, nil
+}
+
+func (s *Server) ListTools(_ context.Context, req *pb.ListToolsRequest) (*pb.ListToolsResponse, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	names := make([]string, 0, len(s.tools))
+	for name, t := range s.tools {
+		if req.Category != "" && t.category != req.Category {
+			continue
+		}
+		if req.ScriptName != "" && t.scriptName != req.ScriptName {
+			continue
+		}
+		if req.EnabledOnly && !t.enabled {
+			continue
+		}
+		names = append(names, name)
+	}
+	sort.Strings(names)
+
+	out := make([]*pb.ToolInfo, 0, len(names))
+	for _, name := range names {
+		out = append(out, s.tools[name].toProto())
+	}
+	return &pb.ListToolsResponse{Tools: out, TotalCount: int32(len(out))}, nil
+}
+
+func (s *Server) GetToolDetails(_ context.Context, req *pb.GetToolDetailsRequest) (*pb.GetToolDetailsResponse, error) {
+	if req.Name == "" {
+		return nil, status.Error(codes.InvalidArgument, "name is required")
+	}
+	s.mu.RLock()
+	t, ok := s.tools[req.Name]
+	s.mu.RUnlock()
+	if !ok {
+		return nil, status.Errorf(codes.NotFound, "tool %q not found", req.Name)
+	}
+	// Examples are intentionally empty: no RPC populates them yet.
+	return &pb.GetToolDetailsResponse{
+		Info:         t.toProto(),
+		InputSchema:  t.inputSchema,
+		OutputSchema: t.outputSchema,
+	}, nil
+}
+
+// CallTool resolves and invokes a registered tool. Resolution failures (tool
+// missing/disabled, backing script gone) are returned as gRPC status errors;
+// Lua runtime failures are returned in the response with Success=false, mirroring
+// ExecutionService.Execute.
+func (s *Server) CallTool(_ context.Context, req *pb.CallToolRequest) (*pb.CallToolResponse, error) {
+	if req.Name == "" {
+		return nil, status.Error(codes.InvalidArgument, "name is required")
+	}
+	t, source, err := s.resolveTool(req.Name)
+	if err != nil {
+		return nil, err
+	}
+
+	start := time.Now()
+
+	// Dry-run: validate the backing script compiles without executing it.
+	if req.Options != nil && req.Options.DryRun {
+		if verr := s.engine.Validate(source); verr != nil {
+			return &pb.CallToolResponse{
+				Success:       false,
+				Error:         verr.Error(),
+				ExecutionTime: durationpb.New(time.Since(start)),
+			}, nil
+		}
+		return &pb.CallToolResponse{
+			Success:       true,
+			Result:        "validated",
+			ExecutionTime: durationpb.New(time.Since(start)),
+		}, nil
+	}
+
+	out, runErr := s.engine.CallFunctionTable(source, t.functionName, req.Arguments)
+	dur := time.Since(start)
+	if runErr != nil {
+		s.log(remote.LevelError, fmt.Sprintf("call tool %q failed: %v", req.Name, runErr))
+		return &pb.CallToolResponse{
+			Success:       false,
+			Error:         runErr.Error(),
+			ExecutionTime: durationpb.New(dur),
+		}, nil
+	}
+	s.log(remote.LevelInfo, fmt.Sprintf("called tool %q in %s", req.Name, dur))
+	return &pb.CallToolResponse{
+		Success:       true,
+		Result:        out,
+		ExecutionTime: durationpb.New(dur),
+	}, nil
+}
+
+// --- In-process registry access (consumed by the MCP server) ---------------
+//
+// These exported helpers expose the registry via primitive types only, so the
+// MCP package can depend on the interface without importing gRPC/proto types.
+// grpc.Server satisfies mcp.ToolRegistry structurally.
+
+// RegisteredToolNames returns the names of all registered tools, sorted.
+func (s *Server) RegisteredToolNames() []string {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	names := make([]string, 0, len(s.tools))
+	for name := range s.tools {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	return names
+}
+
+// RegisteredTool returns the description and JSON input schema for an enabled
+// tool. ok is false if the tool does not exist or is disabled.
+func (s *Server) RegisteredTool(name string) (description, inputSchema string, ok bool) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	t, exists := s.tools[name]
+	if !exists || !t.enabled {
+		return "", "", false
+	}
+	return t.description, t.inputSchema, true
+}
+
+// CallRegisteredTool invokes a registered tool by name with named string
+// arguments. This is the non-dry-run form used by the MCP tools/call path.
+func (s *Server) CallRegisteredTool(name string, args map[string]string) (string, error) {
+	t, source, err := s.resolveTool(name)
+	if err != nil {
+		return "", err
+	}
+	return s.engine.CallFunctionTable(source, t.functionName, args)
 }
 
 // ============================================================================

@@ -8,6 +8,7 @@ import (
 	"os/signal"
 	"syscall"
 
+	"shodow/moonbunny/pkg/certs"
 	"shodow/moonbunny/pkg/config"
 	grpcserver "shodow/moonbunny/pkg/grpc"
 	"shodow/moonbunny/pkg/mcp"
@@ -118,7 +119,18 @@ func startServers(cfg *config.Config) error {
 }
 
 func generateCertificates() error {
-	fmt.Println("Generating SSL certificates...")
-	fmt.Println("This is a placeholder - to be implemented")
+	const dir = "certs"
+	fmt.Printf("Generating mTLS certificates in %s/...\n", dir)
+	if err := certs.Generate(dir); err != nil {
+		return err
+	}
+	fmt.Printf("Created %s/%s, %s/%s, %s/%s\n",
+		dir, certs.CAFile, dir, certs.CertFile, dir, certs.KeyFile)
+	fmt.Println("\nThe server certificate is valid for localhost/127.0.0.1 (regenerate")
+	fmt.Println("with production SANs for real deployments). To enable mTLS:")
+	fmt.Printf("  xiaotu set auth.mtls.enabled true\n")
+	fmt.Printf("  xiaotu set auth.mtls.cert_file %s/%s\n", dir, certs.CertFile)
+	fmt.Printf("  xiaotu set auth.mtls.key_file %s/%s\n", dir, certs.KeyFile)
+	fmt.Printf("  xiaotu set auth.mtls.ca_cert_file %s/%s\n", dir, certs.CAFile)
 	return nil
 }

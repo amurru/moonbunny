@@ -14,8 +14,10 @@ import (
 	"net"
 	"os"
 	"runtime"
+	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"google.golang.org/grpc"
@@ -32,9 +34,11 @@ import (
 	pb "shodow/moonbunny/proto"
 )
 
-// serverVersion is reported via StatusService.GetVersion. It mirrors the
-// binaryVersion in cmd/moonbunny/main.go.
-const serverVersion = "0.1.0"
+const (
+	serverVersion = "0.1.0"
+	maxHistory    = 1000 // bound on retained execution records
+	previewLen    = 256  // output preview length for status responses
+)
 
 // Server hosts the moonbunny gRPC services over a single embedded Lua VM.
 type Server struct {
@@ -50,6 +54,45 @@ type Server struct {
 	srv     *grpc.Server
 	mu      sync.RWMutex
 	scripts map[string]*storedScript
+
+	startedAt time.Time
+	requests  int64 // atomic; total unary RPC invocations
+
+	execMu       sync.Mutex
+	executions   []*executionRecord
+	execCounters execCounters
+}
+
+// execCounters holds aggregate execution statistics, guarded by execMu.
+type execCounters struct {
+	total         int64
+	successful    int64
+	failed        int64
+	cancelled     int64
+	timeout       int64
+	totalDuration time.Duration
+	maxDuration   time.Duration
+	byScript      map[string]int64
+}
+
+// executionRecord is a retained entry for one Execute invocation.
+type executionRecord struct {
+	id            string
+	scriptName    string
+	functionName  string
+	status        pb.ExecutionStatus
+	startedAt     time.Time
+	duration      time.Duration
+	succeeded     bool
+	outputPreview string
+}
+
+// storedScript is the registry entry for a loaded script.
+type storedScript struct {
+	name   string
+	source string
+	hash   string
+	loaded time.Time
 }
 
 // SetLogger attaches a remote UDP logger for lifecycle/execution telemetry.
@@ -64,14 +107,6 @@ func (s *Server) log(level remote.LogLevel, msg string) {
 		return
 	}
 	s.logger.Log(level, msg, nil)
-}
-
-// storedScript is the registry entry for a loaded script.
-type storedScript struct {
-	name   string
-	source string
-	hash   string
-	loaded time.Time
 }
 
 // NewServer constructs the gRPC server and the backing Lua engine. The engine
@@ -92,9 +127,11 @@ func NewServer(cfg *config.Config) (*Server, error) {
 	engine.RegisterNetworkModule()
 
 	return &Server{
-		cfg:     cfg,
-		engine:  engine,
-		scripts: make(map[string]*storedScript),
+		cfg:          cfg,
+		engine:       engine,
+		scripts:      make(map[string]*storedScript),
+		startedAt:    time.Now(),
+		execCounters: execCounters{byScript: make(map[string]int64)},
 	}, nil
 }
 
@@ -108,22 +145,40 @@ func (s *Server) Start() error {
 	}
 	s.ln = ln
 
-	opts := []grpc.ServerOption{}
-	if creds, err := s.transportCredentials(); err != nil {
+	g, err := s.NewGRPCServer()
+	if err != nil {
 		return err
-	} else if creds != nil {
-		opts = append(opts, grpc.Creds(creds))
 	}
-	s.srv = grpc.NewServer(opts...)
-
-	pb.RegisterScriptServiceServer(s.srv, s)
-	pb.RegisterExecutionServiceServer(s.srv, s)
-	pb.RegisterStatusServiceServer(s.srv, s)
+	s.srv = g
 
 	fmt.Printf("gRPC server listening on %s\n", addr)
 	s.log(remote.LevelInfo, fmt.Sprintf("gRPC server listening on %s", addr))
 	go s.srv.Serve(ln)
 	return nil
+}
+
+// NewGRPCServer builds a grpc.Server with the standard options (request-counting
+// interceptor, mTLS if configured) and registers all implemented services. Start
+// uses this internally; tests use it to serve over an in-memory listener so the
+// interceptor is exercised identically to production.
+func (s *Server) NewGRPCServer() (*grpc.Server, error) {
+	opts := []grpc.ServerOption{grpc.UnaryInterceptor(s.countRequest)}
+	if creds, err := s.transportCredentials(); err != nil {
+		return nil, err
+	} else if creds != nil {
+		opts = append(opts, grpc.Creds(creds))
+	}
+	g := grpc.NewServer(opts...)
+	pb.RegisterScriptServiceServer(g, s)
+	pb.RegisterExecutionServiceServer(g, s)
+	pb.RegisterStatusServiceServer(g, s)
+	return g, nil
+}
+
+// countRequest is a unary interceptor that tallies every RPC for stats.
+func (s *Server) countRequest(ctx context.Context, req interface{}, _ *grpc.UnaryServerInfo, handler grpc.UnaryHandler) (interface{}, error) {
+	atomic.AddInt64(&s.requests, 1)
+	return handler(ctx, req)
 }
 
 // transportCredentials returns mTLS credentials when configured, nil for plain
@@ -297,31 +352,107 @@ func (s *Server) ValidateScript(_ context.Context, req *pb.ValidateScriptRequest
 // ExecutionService
 // ============================================================================
 
+// Execute runs a single request synchronously and records it in the history.
 func (s *Server) Execute(_ context.Context, req *pb.ExecuteRequest) (*pb.ExecuteResponse, error) {
+	return s.executeOne(req), nil
+}
+
+// ExecuteBatch runs each request in sequence (the engine is a single VM) and
+// aggregates the counts.
+func (s *Server) ExecuteBatch(_ context.Context, req *pb.ExecuteBatchRequest) (*pb.ExecuteBatchResponse, error) {
+	start := time.Now()
+	responses := make([]*pb.ExecuteResponse, 0, len(req.Requests))
+	var successful, failed int32
+	for _, r := range req.Requests {
+		resp := s.executeOne(r)
+		responses = append(responses, resp)
+		if resp.Result.Status == pb.ExecutionStatus_EXECUTION_STATUS_COMPLETED {
+			successful++
+		} else {
+			failed++
+		}
+	}
+	return &pb.ExecuteBatchResponse{
+		Responses:  responses,
+		Successful: successful,
+		Failed:     failed,
+		TotalTime:  durationpb.New(time.Since(start)),
+	}, nil
+}
+
+// GetExecutionStatus looks up a past execution by ID.
+func (s *Server) GetExecutionStatus(_ context.Context, req *pb.GetExecutionStatusRequest) (*pb.GetExecutionStatusResponse, error) {
+	s.execMu.Lock()
+	defer s.execMu.Unlock()
+	for _, r := range s.executions {
+		if r.id == req.ExecutionId {
+			return &pb.GetExecutionStatusResponse{
+				ExecutionId:   r.id,
+				Status:        r.status,
+				ElapsedTime:   durationpb.New(r.duration),
+				StartedAt:     timestamppb.New(r.startedAt),
+				ScriptName:    r.scriptName,
+				FunctionName:  r.functionName,
+				OutputPreview: r.outputPreview,
+			}, nil
+		}
+	}
+	return nil, status.Errorf(codes.NotFound, "execution %q not found", req.ExecutionId)
+}
+
+// ListExecutions returns retained execution records, optionally filtered.
+func (s *Server) ListExecutions(_ context.Context, req *pb.ListExecutionsRequest) (*pb.ListExecutionsResponse, error) {
+	s.execMu.Lock()
+	recs := make([]*executionRecord, len(s.executions))
+	copy(recs, s.executions)
+	s.execMu.Unlock()
+
+	out := []*pb.ExecutionSummary{}
+	for _, r := range recs {
+		if req.ScriptName != "" && r.scriptName != req.ScriptName {
+			continue
+		}
+		if req.Status != pb.ExecutionStatus_EXECUTION_STATUS_UNKNOWN && r.status != req.Status {
+			continue
+		}
+		out = append(out, r.toSummary())
+	}
+	return &pb.ListExecutionsResponse{
+		Executions: out,
+		TotalCount: int32(len(out)),
+	}, nil
+}
+
+// executeOne resolves and runs a single request, always returning a response
+// (failures become FAILED results rather than transport errors).
+func (s *Server) executeOne(req *pb.ExecuteRequest) *pb.ExecuteResponse {
+	execID := fmt.Sprintf("exec-%d", time.Now().UnixNano())
+	start := time.Now()
+	result := &pb.ExecutionResult{StartedAt: timestamppb.New(start)}
+
 	source, err := s.resolveSource(req.ScriptName, req.Source, "")
 	if err != nil {
-		return nil, err
+		result.Status = pb.ExecutionStatus_EXECUTION_STATUS_FAILED
+		result.Error = err.Error()
+		result.CompletedAt = timestamppb.New(time.Now())
+		result.ExecutionTime = durationpb.New(time.Since(start))
+		s.record(execID, req, result, start)
+		return &pb.ExecuteResponse{ExecutionId: execID, Result: result}
 	}
 
-	// Expose environment entries as Lua globals accessible from the script.
 	for k, v := range req.Environment {
 		s.engine.SetGlobal(k, v)
 	}
 
-	start := time.Now()
 	var output string
 	if req.FunctionName != "" {
 		output, err = s.engine.CallFunction(source, req.FunctionName, req.Args)
 	} else {
 		output, err = s.engine.Execute(source)
 	}
-	elapsed := time.Since(start)
 
-	result := &pb.ExecutionResult{
-		StartedAt:     timestamppb.New(start),
-		CompletedAt:   timestamppb.New(time.Now()),
-		ExecutionTime: durationpb.New(elapsed),
-	}
+	result.ExecutionTime = durationpb.New(time.Since(start))
+	result.CompletedAt = timestamppb.New(time.Now())
 	if err != nil {
 		result.Status = pb.ExecutionStatus_EXECUTION_STATUS_FAILED
 		result.Error = err.Error()
@@ -329,13 +460,66 @@ func (s *Server) Execute(_ context.Context, req *pb.ExecuteRequest) (*pb.Execute
 	} else {
 		result.Status = pb.ExecutionStatus_EXECUTION_STATUS_COMPLETED
 		result.Output = output
-		s.log(remote.LevelInfo, fmt.Sprintf("executed (%s) in %s", req.ScriptName, elapsed))
+		s.log(remote.LevelInfo, fmt.Sprintf("executed (%s) in %s", req.ScriptName, result.ExecutionTime.AsDuration()))
 	}
 
-	return &pb.ExecuteResponse{
-		ExecutionId: fmt.Sprintf("exec-%d", start.UnixNano()),
-		Result:      result,
-	}, nil
+	s.record(execID, req, result, start)
+	return &pb.ExecuteResponse{ExecutionId: execID, Result: result}
+}
+
+// record stores an execution in the bounded history and updates aggregate
+// counters. Must not be called while holding execMu.
+func (s *Server) record(execID string, req *pb.ExecuteRequest, result *pb.ExecutionResult, started time.Time) {
+	dur := time.Since(started)
+	rec := &executionRecord{
+		id:            execID,
+		scriptName:    req.ScriptName,
+		functionName:  req.FunctionName,
+		status:        result.Status,
+		startedAt:     started,
+		duration:      dur,
+		succeeded:     result.Status == pb.ExecutionStatus_EXECUTION_STATUS_COMPLETED,
+		outputPreview: truncate(result.Output, previewLen),
+	}
+
+	s.execMu.Lock()
+	defer s.execMu.Unlock()
+
+	s.executions = append(s.executions, rec)
+	if len(s.executions) > maxHistory {
+		s.executions = s.executions[len(s.executions)-maxHistory:]
+	}
+
+	c := &s.execCounters
+	c.total++
+	c.totalDuration += dur
+	if dur > c.maxDuration {
+		c.maxDuration = dur
+	}
+	switch result.Status {
+	case pb.ExecutionStatus_EXECUTION_STATUS_COMPLETED:
+		c.successful++
+	case pb.ExecutionStatus_EXECUTION_STATUS_FAILED:
+		c.failed++
+	case pb.ExecutionStatus_EXECUTION_STATUS_CANCELLED:
+		c.cancelled++
+	case pb.ExecutionStatus_EXECUTION_STATUS_TIMEOUT:
+		c.timeout++
+	}
+	if rec.scriptName != "" {
+		c.byScript[rec.scriptName]++
+	}
+}
+
+func (r *executionRecord) toSummary() *pb.ExecutionSummary {
+	return &pb.ExecutionSummary{
+		ExecutionId: r.id,
+		ScriptName:  r.scriptName,
+		Status:      r.status,
+		StartedAt:   timestamppb.New(r.startedAt),
+		Duration:    durationpb.New(r.duration),
+		Succeeded:   r.succeeded,
+	}
 }
 
 // ============================================================================
@@ -355,6 +539,105 @@ func (s *Server) GetVersion(_ context.Context, _ *emptypb.Empty) (*pb.VersionRes
 	return &pb.VersionResponse{
 		Version:   serverVersion,
 		GoVersion: runtime.Version(),
+	}, nil
+}
+
+// snapshotCounters returns a read-only copy of the execution counters.
+func (s *Server) snapshotCounters() execCounters {
+	s.execMu.Lock()
+	defer s.execMu.Unlock()
+	by := make(map[string]int64, len(s.execCounters.byScript))
+	for k, v := range s.execCounters.byScript {
+		by[k] = v
+	}
+	return execCounters{
+		total:         s.execCounters.total,
+		successful:    s.execCounters.successful,
+		failed:        s.execCounters.failed,
+		cancelled:     s.execCounters.cancelled,
+		timeout:       s.execCounters.timeout,
+		totalDuration: s.execCounters.totalDuration,
+		maxDuration:   s.execCounters.maxDuration,
+		byScript:      by,
+	}
+}
+
+func (s *Server) GetStats(_ context.Context, _ *pb.StatsRequest) (*pb.StatsResponse, error) {
+	c := s.snapshotCounters()
+	var m runtime.MemStats
+	runtime.ReadMemStats(&m)
+
+	return &pb.StatsResponse{
+		Server: &pb.ServerStats{
+			Uptime:        timestamppb.New(s.startedAt), // proto types uptime as a timestamp
+			TotalRequests: atomic.LoadInt64(&s.requests),
+			ErrorCount:    c.failed,
+			Goroutines:    int64(runtime.NumGoroutine()),
+			MemoryUsedMb:  int64(m.Alloc / 1024 / 1024),
+		},
+		Vm: &pb.VMStats{
+			PoolSize:          1, // single embedded VM
+			Available:         1,
+			TotalAcquisitions: c.total,
+			TotalReleases:     c.total,
+			StatsSince:        timestamppb.New(s.startedAt),
+		},
+		Executions: &pb.ExecutionStats{
+			TotalExecutions: c.total,
+			Successful:      c.successful,
+			Failed:          c.failed,
+			Cancelled:       c.cancelled,
+			Timeout:         c.timeout,
+			ScriptsExecuted: c.byScript,
+		},
+		WindowStart: timestamppb.New(s.startedAt),
+		WindowEnd:   timestamppb.Now(),
+	}, nil
+}
+
+func (s *Server) GetVMStats(_ context.Context, _ *pb.VMStatsRequest) (*pb.VMStatsResponse, error) {
+	c := s.snapshotCounters()
+	var avg time.Duration
+	if c.total > 0 {
+		avg = c.totalDuration / time.Duration(c.total)
+	}
+	return &pb.VMStatsResponse{
+		PoolSize:          1,
+		Available:         1,
+		TotalAcquisitions: c.total,
+		TotalReleases:     c.total,
+		AvgExecutionTime:  durationpb.New(avg),
+		MaxExecutionTime:  durationpb.New(c.maxDuration),
+		StatsSince:        timestamppb.New(s.startedAt),
+	}, nil
+}
+
+func (s *Server) GetExecutionStats(_ context.Context, _ *pb.ExecutionStatsRequest) (*pb.ExecutionStatsResponse, error) {
+	c := s.snapshotCounters()
+
+	s.execMu.Lock()
+	durs := make([]time.Duration, 0, len(s.executions))
+	for _, r := range s.executions {
+		durs = append(durs, r.duration)
+	}
+	s.execMu.Unlock()
+
+	var avg time.Duration
+	if c.total > 0 {
+		avg = c.totalDuration / time.Duration(c.total)
+	}
+
+	return &pb.ExecutionStatsResponse{
+		TotalExecutions:  c.total,
+		Successful:       c.successful,
+		Failed:           c.failed,
+		Cancelled:        c.cancelled,
+		Timeout:          c.timeout,
+		AvgExecutionTime: durationpb.New(avg),
+		P50ExecutionTime: durationpb.New(percentile(durs, 0.50)),
+		P95ExecutionTime: durationpb.New(percentile(durs, 0.95)),
+		P99ExecutionTime: durationpb.New(percentile(durs, 0.99)),
+		ScriptsExecuted:  c.byScript,
 	}, nil
 }
 
@@ -411,4 +694,30 @@ func (s *storedScript) toProtoWithTags(tags map[string]string) *pb.ScriptInfo {
 func hashScript(source string) string {
 	sum := sha256.Sum256([]byte(source))
 	return hex.EncodeToString(sum[:])
+}
+
+// truncate returns s capped at n bytes.
+func truncate(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	return s[:n]
+}
+
+// percentile returns the p-quantile (0..1) of a duration slice without
+// mutating the input. Returns 0 for an empty slice.
+func percentile(durs []time.Duration, p float64) time.Duration {
+	if len(durs) == 0 {
+		return 0
+	}
+	s := append([]time.Duration(nil), durs...)
+	sort.Slice(s, func(i, j int) bool { return s[i] < s[j] })
+	idx := int(float64(len(s)-1) * p)
+	if idx < 0 {
+		idx = 0
+	}
+	if idx >= len(s) {
+		idx = len(s) - 1
+	}
+	return s[idx]
 }

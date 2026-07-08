@@ -1,0 +1,153 @@
+package grpc_test
+
+import (
+	"testing"
+
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+
+	pb "shodow/moonbunny/proto"
+)
+
+func TestExecuteBatch(t *testing.T) {
+	ctx, conn := newTestClient(t)
+	c := pb.NewExecutionServiceClient(conn)
+
+	resp, err := c.ExecuteBatch(ctx, &pb.ExecuteBatchRequest{
+		Requests: []*pb.ExecuteRequest{
+			{Source: `print("ok")`},
+			{Source: `print("broken`}, // syntax error -> failed
+			{Source: `print("ok2")`},
+		},
+	})
+	if err != nil {
+		t.Fatalf("ExecuteBatch: %v", err)
+	}
+	if len(resp.Responses) != 3 {
+		t.Fatalf("expected 3 responses, got %d", len(resp.Responses))
+	}
+	if resp.Successful != 2 || resp.Failed != 1 {
+		t.Fatalf("expected successful=2 failed=1, got successful=%d failed=%d", resp.Successful, resp.Failed)
+	}
+	if resp.TotalTime == nil {
+		t.Fatal("expected non-nil TotalTime")
+	}
+}
+
+func TestExecutionHistoryAndStatus(t *testing.T) {
+	ctx, conn := newTestClient(t)
+	c := pb.NewExecutionServiceClient(conn)
+
+	// Run two executions.
+	r1, err := c.Execute(ctx, &pb.ExecuteRequest{ScriptName: "", Source: `print("first")`})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r2, err := c.Execute(ctx, &pb.ExecuteRequest{ScriptName: "", Source: `print("second")`})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	list, err := c.ListExecutions(ctx, &pb.ListExecutionsRequest{})
+	if err != nil {
+		t.Fatalf("ListExecutions: %v", err)
+	}
+	if list.TotalCount != 2 {
+		t.Fatalf("expected 2 executions in history, got %d", list.TotalCount)
+	}
+
+	// Status lookup by id returns the recorded output preview.
+	st, err := c.GetExecutionStatus(ctx, &pb.GetExecutionStatusRequest{ExecutionId: r1.ExecutionId})
+	if err != nil {
+		t.Fatalf("GetExecutionStatus: %v", err)
+	}
+	if st.Status != pb.ExecutionStatus_EXECUTION_STATUS_COMPLETED {
+		t.Fatalf("status = %v", st.Status)
+	}
+	if st.OutputPreview != "first\n" {
+		t.Fatalf("output preview = %q", st.OutputPreview)
+	}
+
+	// Unknown id -> NotFound.
+	_, err = c.GetExecutionStatus(ctx, &pb.GetExecutionStatusRequest{ExecutionId: "does-not-exist"})
+	if status.Code(err) != codes.NotFound {
+		t.Fatalf("expected NotFound, got %v", err)
+	}
+
+	if r1.ExecutionId == r2.ExecutionId {
+		t.Fatal("execution ids should be unique")
+	}
+}
+
+func TestListExecutionsStatusFilter(t *testing.T) {
+	ctx, conn := newTestClient(t)
+	c := pb.NewExecutionServiceClient(conn)
+
+	_, _ = c.Execute(ctx, &pb.ExecuteRequest{Source: `print("ok")`})
+	_, _ = c.Execute(ctx, &pb.ExecuteRequest{Source: `print(broken`})
+
+	list, err := c.ListExecutions(ctx, &pb.ListExecutionsRequest{
+		Status: pb.ExecutionStatus_EXECUTION_STATUS_FAILED,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if list.TotalCount == 0 {
+		t.Fatal("expected at least one failed execution")
+	}
+	for _, e := range list.Executions {
+		if e.Status != pb.ExecutionStatus_EXECUTION_STATUS_FAILED {
+			t.Fatalf("filter returned non-failed execution: %v", e.Status)
+		}
+	}
+}
+
+func TestStats(t *testing.T) {
+	ctx, conn := newTestClient(t)
+	ec := pb.NewExecutionServiceClient(conn)
+	sc := pb.NewStatusServiceClient(conn)
+
+	// Generate some activity (health/version also count as requests).
+	_, _ = ec.Execute(ctx, &pb.ExecuteRequest{Source: `print("a")`})
+	_, _ = ec.Execute(ctx, &pb.ExecuteRequest{Source: `print(broken`})
+
+	stats, err := sc.GetStats(ctx, &pb.StatsRequest{})
+	if err != nil {
+		t.Fatalf("GetStats: %v", err)
+	}
+	if stats.Server == nil || stats.Vm == nil || stats.Executions == nil {
+		t.Fatalf("missing stats section: %+v", stats)
+	}
+	if stats.Server.TotalRequests < 3 {
+		t.Fatalf("expected total requests >= 3, got %d", stats.Server.TotalRequests)
+	}
+	if stats.Executions.TotalExecutions != 2 {
+		t.Fatalf("expected 2 total executions, got %d", stats.Executions.TotalExecutions)
+	}
+	if stats.Executions.Successful != 1 || stats.Executions.Failed != 1 {
+		t.Fatalf("expected 1 successful / 1 failed, got %v / %v",
+			stats.Executions.Successful, stats.Executions.Failed)
+	}
+
+	vm, err := sc.GetVMStats(ctx, &pb.VMStatsRequest{})
+	if err != nil {
+		t.Fatalf("GetVMStats: %v", err)
+	}
+	if vm.PoolSize != 1 {
+		t.Fatalf("expected single-VM pool, got %d", vm.PoolSize)
+	}
+	if vm.TotalAcquisitions != 2 {
+		t.Fatalf("expected 2 acquisitions, got %d", vm.TotalAcquisitions)
+	}
+
+	es, err := sc.GetExecutionStats(ctx, &pb.ExecutionStatsRequest{})
+	if err != nil {
+		t.Fatalf("GetExecutionStats: %v", err)
+	}
+	if es.TotalExecutions != 2 {
+		t.Fatalf("expected 2 total executions, got %d", es.TotalExecutions)
+	}
+	if es.AvgExecutionTime == nil {
+		t.Fatal("expected non-nil avg execution time")
+	}
+}

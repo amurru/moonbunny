@@ -30,10 +30,10 @@ func newTestClient(t *testing.T) (context.Context, *grpc.ClientConn) {
 	t.Cleanup(func() { _ = srv.Stop() }) // closes the embedded Lua engine
 
 	ln := bufconn.Listen(bufSize)
-	g := grpc.NewServer()
-	pb.RegisterScriptServiceServer(g, srv)
-	pb.RegisterExecutionServiceServer(g, srv)
-	pb.RegisterStatusServiceServer(g, srv)
+	g, err := srv.NewGRPCServer()
+	if err != nil {
+		t.Fatalf("NewGRPCServer: %v", err)
+	}
 	go func() { _ = g.Serve(ln) }()
 	t.Cleanup(g.GracefulStop)
 

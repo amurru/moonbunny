@@ -3,7 +3,7 @@
 This document tracks features to implement and their subtasks. Mark items as done when completed.
 
 > **Current status (branch `feat/grpc-lua-engine`):** Phases 1, 1b, 2 (moonbunny.proto),
-> 3 (Lua engine), 4 (Script/Execution/Status services), 5 (mTLS + gen-cert), and the
+> 3 (Lua engine), 4 (Script/Execution/Status/ToolRegistry services), 5 (mTLS + gen-cert), and the
 > 7 (MCP tools/list + tools/call) and 8 (unit/integration tests) core items are **done**.
 > See the accurate summary at the bottom of this file. The granular checkboxes below
 > predate that work and are not fully reconciled - trust the **Completed in this branch**
@@ -611,14 +611,14 @@ This document tracks features to implement and their subtasks. Mark items as don
 - **Phase 1 / 1b** - project foundation, MBXC embedded config (pack/unpack/read/write + CRC), config file persistence + dotted-key get/set, startup validation with error codes, remote UDP logger (async, buffered, fire-and-forget), full-access Lua modules, xiaotu CLI (set/get/show/validate/pack/unpack).
 - **Phase 2** - `moonbunny.proto` with all services/messages; generated grpc-go stubs; `lua.proto` moved to its own package to avoid the `ExecutionResult` collision. HTTP/gateway annotations removed (native gRPC only).
 - **Phase 3** - Lua engine: output capture (print redirection), streaming output sink, compile-only `Validate`, function calling, mutex-serialized shared VM.
-- **Phase 4** - ScriptService (List/Load/Unload/Reload/GetInfo/Validate), ExecutionService (Execute/ExecuteBatch/ExecuteStream/GetExecutionStatus/ListExecutions with bounded history + counters), StatusService (Health/Version/Stats/VMStats/ExecutionStats), request-counting interceptor, optional mTLS.
+- **Phase 4** - ScriptService (List/Load/Unload/Reload/GetInfo/Validate), ExecutionService (Execute/ExecuteBatch/ExecuteStream/GetExecutionStatus/ListExecutions with bounded history + counters), StatusService (Health/Version/Stats/VMStats/ExecutionStats), **ToolRegistryService** (ListTools/GetToolDetails/RegisterTool/UnregisterTool/CallTool - named-arg Lua tools referencing loaded scripts, dry_run validation, script-unload cascade), request-counting interceptor, optional mTLS.
 - **Phase 5** - mTLS transport credentials + `pkg/certs` CA/server certificate generation (`-gen-cert`).
-- **Phase 7 (partial)** - MCP HTTP/SSE server: `initialize`, `tools/list`, `tools/call` executing Lua.
+- **Phase 7 (partial)** - MCP HTTP/SSE server: `initialize`, `tools/list` (built-in `execute_lua` plus registered tools), `tools/call` (routes to a registered tool by name, or runs inline Lua). The MCP server consumes the gRPC tool registry via a primitive `ToolRegistry` interface (no cross-package import).
 - **Phase 8 (partial)** - ~55 unit/integration tests across config, lua, remote, certs, grpc (incl. mTLS handshake, streaming, stats), mcp; race-clean.
 
 ## Not yet done (next priorities)
 
-- **ToolRegistryService** and **PolicyService** (defined in proto, not registered).
+- **PolicyService** (defined in proto, not registered).
 - **CancelExecution** and true async execution (requires running scripts in goroutines with cancellable contexts).
 - **`proto/lua/` services** (VM pool, sandbox, debugger, events) - no backing implementation; `make protogen-lua` generates them on demand.
 - **xiaotu `configure`** interactive mode (use individual subcommands for now).
@@ -628,9 +628,10 @@ This document tracks features to implement and their subtasks. Mark items as don
 
 ## Summary
 
-**Core functionality (Phases 1-5 + 7/8 partial): complete and tested.**
-**Next priority**: pick from the architectural items above (ToolRegistry,
-sandbox/Policy, async execution). The granular checkbox tree earlier in this
-file is the original plan and has not been fully reconciled against current
-code - use the "Completed in this branch" list above as the source of truth.
+**Core functionality (Phases 1-5, ToolRegistry, 7/8 partial): complete and tested.**
+**Next priority**: pick from the architectural items above (PolicyService,
+async execution/CancelExecution, the `proto/lua/` services). The granular
+checkbox tree earlier in this file is the original plan and has not been fully
+reconciled against current code - use the "Completed in this branch" list above
+as the source of truth.
 

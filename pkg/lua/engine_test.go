@@ -58,6 +58,41 @@ func TestCallFunctionMissing(t *testing.T) {
 	}
 }
 
+func TestCallFunctionTable(t *testing.T) {
+	e, _ := NewEngine()
+	defer e.Close()
+	src := `function greet(t) return "hi " .. t.name .. " from " .. t.city end`
+	out, err := e.CallFunctionTable(src, "greet", map[string]string{"name": "world", "city": "berlin"})
+	if err != nil {
+		t.Fatalf("CallFunctionTable: %v", err)
+	}
+	if out != "hi world from berlin" {
+		t.Fatalf("unexpected output %q", out)
+	}
+}
+
+func TestCallFunctionTableMissing(t *testing.T) {
+	e, _ := NewEngine()
+	defer e.Close()
+	if _, err := e.CallFunctionTable(`x = 1`, "nope", map[string]string{"a": "b"}); err == nil {
+		t.Fatal("expected error for missing function")
+	}
+}
+
+func TestCallFunctionTableCapturesPrint(t *testing.T) {
+	e, _ := NewEngine()
+	defer e.Close()
+	src := `function log(t) print("running " .. t.id) return "done" end`
+	out, err := e.CallFunctionTable(src, "log", map[string]string{"id": "42"})
+	if err != nil {
+		t.Fatalf("CallFunctionTable: %v", err)
+	}
+	// Return value is concatenated ahead of captured print output.
+	if out != "donerunning 42\n" {
+		t.Fatalf("unexpected output %q", out)
+	}
+}
+
 func TestSetGetGlobal(t *testing.T) {
 	e, _ := NewEngine()
 	defer e.Close()

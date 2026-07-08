@@ -175,6 +175,47 @@ func (e *Engine) CallFunction(source, functionName string, args []string) (strin
 	return ret + e.output.String(), nil
 }
 
+// CallFunctionTable loads source (defining functions/globals), then invokes the
+// named function with a single argument: a Lua table built from the args map
+// (named arguments). Tool functions therefore look like
+// `function(cfg) return cfg.host end`. The return value (if any) and any
+// captured print() output are concatenated and returned.
+func (e *Engine) CallFunctionTable(source, functionName string, args map[string]string) (string, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.output.Reset()
+	defer e.output.Reset()
+
+	if err := e.L.DoString(source); err != nil {
+		return e.output.String(), err
+	}
+
+	fn := e.L.GetGlobal(functionName)
+	if fn == lua.LNil {
+		return "", fmt.Errorf("function %q not found", functionName)
+	}
+
+	tbl := e.L.NewTable()
+	for k, v := range args {
+		e.L.SetField(tbl, k, lua.LString(v))
+	}
+
+	e.L.Push(fn)
+	e.L.Push(tbl)
+
+	if err := e.L.PCall(1, 1, nil); err != nil {
+		return e.output.String(), err
+	}
+
+	var ret string
+	if e.L.GetTop() > 0 {
+		ret = e.L.Get(-1).String()
+		e.L.Pop(1)
+	}
+
+	return ret + e.output.String(), nil
+}
+
 func getenv(L *lua.LState) int {
 	varName := L.CheckString(1)
 	value := os.Getenv(varName)

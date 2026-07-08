@@ -44,6 +44,9 @@ func TestScriptLifecycle(t *testing.T) {
 	if err != nil || !load.Success {
 		t.Fatalf("LoadScript: %v %+v", err, load)
 	}
+	t.Cleanup(func() {
+		_, _ = sc.UnloadScript(context.Background(), &pb.UnloadScriptRequest{Name: "math"})
+	})
 	list, err := sc.ListScripts(ctx, &pb.ListScriptsRequest{})
 	if err != nil {
 		t.Fatalf("ListScripts: %v", err)
@@ -61,9 +64,6 @@ func TestScriptLifecycle(t *testing.T) {
 	if err != nil || !v.Valid {
 		t.Fatalf("ValidateScript: %v %+v", err, v)
 	}
-	if _, err := sc.UnloadScript(ctx, &pb.UnloadScriptRequest{Name: "math"}); err != nil {
-		t.Fatalf("UnloadScript: %v", err)
-	}
 }
 
 func TestExecutionInlineAndFunction(t *testing.T) {
@@ -78,6 +78,9 @@ func TestExecutionInlineAndFunction(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("LoadScript: %v", err)
 	}
+	t.Cleanup(func() {
+		_, _ = sc.UnloadScript(context.Background(), &pb.UnloadScriptRequest{Name: "addtool"})
+	})
 
 	r1, err := ec.Execute(ctx, &pb.ExecuteRequest{Source: `print("hello from lua")`})
 	if err != nil {

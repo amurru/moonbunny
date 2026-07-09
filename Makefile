@@ -1,4 +1,4 @@
-.PHONY: build clean test lint fmt test-coverage test-race bench protogen help build-xiaotu
+.PHONY: build clean test lint fmt test-coverage test-race bench protogen help build-xiaotu e2e-certs e2e-build e2e e2e-down e2e-host
 
 # Variables
 BINARY_NAME=moonbunny
@@ -116,6 +116,37 @@ run:
 gen-cert:
 	@echo "Generating SSL certificates..."
 	go run ./$(CMD_DIR) -gen-cert
+
+E2E_COMPOSE := docker compose -f e2e/docker-compose.e2e.yml
+
+e2e-certs:
+	@echo "Generating e2e certificates..."
+	@go run ./e2e/gen-certs
+
+e2e-build: e2e-certs
+	@echo "Building e2e images..."
+	@$(E2E_COMPOSE) build
+
+e2e: e2e-build
+	@echo "Running e2e suite..."
+	@status=0; $(E2E_COMPOSE) run --rm tester || status=$$?; \
+		 $(E2E_COMPOSE) down -v >/dev/null 2>&1; \
+		 exit $$status
+
+e2e-down:
+	@$(E2E_COMPOSE) down -v
+
+e2e-host: e2e-certs
+	@echo "Running e2e tests on host against published ports..."
+	@$(E2E_COMPOSE) up -d moonbunny collector
+	@MB_GRPC_ADDR=localhost:50051 MB_MCP_ADDR=localhost:50052 MB_COLLECTOR_URL=http://localhost:8080 \
+		 MB_CLIENT_CERT=$$(pwd)/e2e/certs/client.crt \
+		 MB_CLIENT_KEY=$$(pwd)/e2e/certs/client.key \
+		 MB_CA_CERT=$$(pwd)/e2e/certs/ca.crt \
+		 MB_ROGUE_CLIENT_CERT=$$(pwd)/e2e/certs/rogue-client.crt \
+		 MB_ROGUE_CLIENT_KEY=$$(pwd)/e2e/certs/rogue-client.key \
+		 go test -tags=e2e -v ./test/e2e; status=$$?; \
+		 $(E2E_COMPOSE) down -v >/dev/null 2>&1; exit $$status
 
 # Development build
 dev:

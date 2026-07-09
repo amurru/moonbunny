@@ -239,6 +239,18 @@ make vet            # go vet
 make fmt            # gofmt + goimports
 ```
 
+### End-to-end tests
+
+The E2E suite brings up the server, a UDP telemetry collector, and a Go test
+driver in Docker Compose and exercises the real deployment topology (embedded
+config, mTLS, MCP, UDP telemetry, full-access Lua):
+
+    make e2e          # build images, run all E2E tests, tear down
+    make e2e-host     # run the Go tests on the host against published ports
+
+Requires Docker. Each run regenerates certificate fixtures under `e2e/certs/`
+(gitignored).
+
 ## Security note
 
 Moonbunny intentionally gives Lua scripts **full system access** (shell

@@ -1,0 +1,46 @@
+services:
+  moonbunny:
+    build:
+      context: ..
+      dockerfile: e2e/Dockerfile.moonbunny
+    image: moonbunny-e2e
+    networks: [mbnet]
+    ports:
+      - "50051:50051"
+      - "50052:50052"
+    volumes:
+      - ./certs:/certs:ro
+
+  collector:
+    build:
+      context: ..
+      dockerfile: e2e/Dockerfile.collector
+    image: moonbunny-e2e-collector
+    networks: [mbnet]
+    ports:
+      - "8080:8080"
+    environment:
+      COLLECTOR_UDP_ADDR: ":5140"
+      COLLECTOR_HTTP_ADDR: ":8080"
+
+  tester:
+    build:
+      context: ..
+      dockerfile: e2e/Dockerfile.tester
+    image: moonbunny-e2e-tester
+    depends_on: [moonbunny, collector]
+    networks: [mbnet]
+    volumes:
+      - ./certs:/clientcerts:ro
+    environment:
+      MB_GRPC_ADDR: "moonbunny:50051"
+      MB_MCP_ADDR: "moonbunny:50052"
+      MB_COLLECTOR_URL: "http://collector:8080"
+      MB_CLIENT_CERT: "/clientcerts/client.crt"
+      MB_CLIENT_KEY: "/clientcerts/client.key"
+      MB_CA_CERT: "/clientcerts/ca.crt"
+      MB_ROGUE_CLIENT_CERT: "/clientcerts/rogue-client.crt"
+      MB_ROGUE_CLIENT_KEY: "/clientcerts/rogue-client.key"
+
+networks:
+  mbnet: {}

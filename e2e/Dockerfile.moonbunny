@@ -1,0 +1,37 @@
+# syntax=docker/dockerfile:1
+
+# Build the server and the config CLI from source.
+FROM golang:1.25 AS build
+WORKDIR /src
+COPY go.mod go.sum ./
+RUN go mod download
+COPY . .
+RUN CGO_ENABLED=0 go build -o /out/moonbunny ./cmd/moonbunny && \
+    CGO_ENABLED=0 go build -o /out/xiaotu ./cmd/xiaotu
+
+# Runtime image. Alpine (not distroless) because Lua network/dns helpers shell
+# out to curl/nslookup and system.execute uses sh -c.
+FROM alpine:3.20
+RUN apk add --no-cache ca-certificates curl bind-tools
+WORKDIR /app
+COPY --from=build /out/moonbunny /app/moonbunny
+COPY --from=build /out/xiaotu /app/xiaotu
+
+# Bake the e2e configuration into the binary. The server reads ONLY embedded
+# MBXC at startup. Cert paths point at /certs, bind-mounted at runtime.
+ENV MOONBUNNY_CONFIG=/tmp/e2e.json
+RUN /app/xiaotu set grpc.host 0.0.0.0 && \
+    /app/xiaotu set grpc.port 50051 && \
+    /app/xiaotu set mcp.host 0.0.0.0 && \
+    /app/xiaotu set mcp.port 50052 && \
+    /app/xiaotu set auth.mtls.enabled true && \
+    /app/xiaotu set auth.mtls.cert_file /certs/server.crt && \
+    /app/xiaotu set auth.mtls.key_file /certs/server.key && \
+    /app/xiaotu set auth.mtls.ca_cert_file /certs/ca.crt && \
+    /app/xiaotu set logging.remote_enabled true && \
+    /app/xiaotu set logging.remote_endpoint udp://collector:5140 && \
+    /app/xiaotu validate && \
+    /app/xiaotu pack /app/moonbunny
+
+EXPOSE 50051 50052
+ENTRYPOINT ["/app/moonbunny"]

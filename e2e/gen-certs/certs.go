@@ -16,11 +16,12 @@ import (
 )
 
 // GenerateCerts writes the e2e certificate fixtures into dir:
-//   ca.{crt,key}                 trusted CA
-//   server.{crt,key}             server cert (SANs moonbunny, localhost, 127.0.0.1) signed by CA
-//   client.{crt,key}             client cert signed by CA
-//   rogue-ca.{crt,key}           unrelated CA
-//   rogue-client.{crt,key}       client cert signed by the rogue CA
+//
+//	ca.{crt,key}                 trusted CA
+//	server.{crt,key}             server cert (SANs moonbunny, localhost, 127.0.0.1) signed by CA
+//	client.{crt,key}             client cert signed by CA
+//	rogue-ca.{crt,key}           unrelated CA
+//	rogue-client.{crt,key}       client cert signed by the rogue CA
 func GenerateCerts(dir string) error {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return fmt.Errorf("mkdir %s: %w", dir, err)

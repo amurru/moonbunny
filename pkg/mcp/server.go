@@ -24,15 +24,23 @@ type ToolRegistry interface {
 	CallRegisteredTool(name string, args map[string]string) (result string, err error)
 }
 
+type activeExecution struct {
+	id    string
+	cancel context.CancelFunc
+	done  chan struct{}
+}
+
 // Server is the MCP (Model Context Protocol) HTTP/SSE server. It exposes the
 // embedded Lua engine to AI agents via the tools/call method.
 type Server struct {
-	cfg      *config.Config
-	engine   *lua.Engine
-	registry ToolRegistry
-	server   *http.Server
-	commands chan string
-	mu       sync.RWMutex
+	cfg              *config.Config
+	engine           *lua.Engine
+	registry         ToolRegistry
+	server           *http.Server
+	commands         chan string
+	mu               sync.RWMutex
+	activeExecutions map[string]*activeExecution
+	activeMu         sync.Mutex
 }
 
 type Command struct {
@@ -51,10 +59,11 @@ func NewServer(cfg *config.Config, registry ToolRegistry) (*Server, error) {
 	engine.RegisterNetworkModule()
 
 	return &Server{
-		cfg:      cfg,
-		engine:   engine,
-		registry: registry,
-		commands: make(chan string, 1000),
+		cfg:              cfg,
+		engine:           engine,
+		registry:         registry,
+		commands:         make(chan string, 1000),
+		activeExecutions: make(map[string]*activeExecution),
 	}, nil
 }
 
@@ -169,6 +178,8 @@ func (s *Server) handleCommand(cmd *Command) map[string]interface{} {
 		}
 	case "tools/call":
 		return s.callTool(cmd.Params)
+	case "tools/cancel":
+		return s.cancelTool(cmd.Params)
 	default:
 		return map[string]interface{}{"error": "unknown method: " + cmd.Method}
 	}
@@ -179,18 +190,22 @@ func (s *Server) handleCommand(cmd *Command) map[string]interface{} {
 func (s *Server) listTools() []interface{} {
 	tools := []interface{}{
 		map[string]interface{}{
-			"name":        "execute_lua",
-			"description": "Execute Lua source code on the embedded VM and return captured output.",
-			"inputSchema": map[string]interface{}{
-				"type": "object",
-				"properties": map[string]interface{}{
-					"source": map[string]interface{}{
-						"type":        "string",
-						"description": "Lua source code to execute.",
-					},
+		"name":        "execute_lua",
+		"description": "Execute Lua source code on the embedded VM and return captured output.",
+		"inputSchema": map[string]interface{}{
+			"type": "object",
+			"properties": map[string]interface{}{
+				"source": map[string]interface{}{
+					"type":        "string",
+					"description": "Lua source code to execute.",
 				},
-				"required": []string{"source"},
+				"timeout": map[string]interface{}{
+					"type":        "number",
+					"description": "Optional execution timeout in seconds. Script is killed if it exceeds this limit.",
+				},
 			},
+			"required": []string{"source"},
+		},
 		},
 	}
 
@@ -251,7 +266,27 @@ func (s *Server) callTool(params map[string]interface{}) map[string]interface{} 
 		return map[string]interface{}{"error": "missing or empty 'source' parameter"}
 	}
 
-	output, err := s.engine.Execute(context.Background(), source)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	if timeoutSecs, ok := params["timeout"].(float64); ok && timeoutSecs > 0 {
+		ctx, cancel = context.WithTimeout(context.Background(), time.Duration(timeoutSecs*float64(time.Second)))
+		defer cancel()
+	}
+
+	execID := fmt.Sprintf("mcp-%d", time.Now().UnixNano())
+	ae := &activeExecution{id: execID, cancel: cancel, done: make(chan struct{})}
+	s.activeMu.Lock()
+	s.activeExecutions[execID] = ae
+	s.activeMu.Unlock()
+	defer func() {
+		close(ae.done)
+		s.activeMu.Lock()
+		delete(s.activeExecutions, execID)
+		s.activeMu.Unlock()
+	}()
+
+	output, err := s.engine.Execute(ctx, source)
 	text := output
 	isError := false
 	if err != nil {
@@ -270,6 +305,36 @@ func (s *Server) callTool(params map[string]interface{}) map[string]interface{} 
 // toStringMap coerces an MCP arguments value (a map[string]interface{}) into
 // the map[string]string the Lua tool-call path expects. Non-string values are
 // formatted with fmt's default %v.
+func (s *Server) cancelTool(params map[string]interface{}) map[string]interface{} {
+	execID, _ := params["execution_id"].(string)
+	if execID == "" {
+		return map[string]interface{}{"error": "missing 'execution_id' parameter"}
+	}
+
+	s.activeMu.Lock()
+	ae, ok := s.activeExecutions[execID]
+	s.activeMu.Unlock()
+
+	if !ok {
+		return map[string]interface{}{
+			"content": []interface{}{
+				map[string]interface{}{"type": "text", "text": "execution not found or already completed"},
+			},
+			"isError": false,
+		}
+	}
+
+	ae.cancel()
+	<-ae.done
+
+	return map[string]interface{}{
+		"content": []interface{}{
+			map[string]interface{}{"type": "text", "text": "execution cancelled"},
+		},
+		"isError": false,
+	}
+}
+
 func toStringMap(v interface{}) map[string]string {
 	out := map[string]string{}
 	m, ok := v.(map[string]interface{})

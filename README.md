@@ -26,16 +26,16 @@ Implemented and tested (race-clean):
 | Area | Implemented |
 |---|---|
 | `ScriptService` | List, Load, Unload, Reload, GetInfo, Validate |
-| `ExecutionService` | Execute, ExecuteBatch, ExecuteStream (real-time), GetExecutionStatus, ListExecutions |
+| `ExecutionService` | Execute, ExecuteBatch, ExecuteStream (real-time), GetExecutionStatus, ListExecutions, CancelExecution, Timeout |
 | `StatusService` | GetHealth, GetVersion, GetStats, GetVMStats, GetExecutionStats |
 | `ToolRegistryService` | ListTools, GetToolDetails, RegisterTool, UnregisterTool, CallTool (named-arg Lua tools; registered tools also surface in MCP `tools/list`) |
-| MCP | `initialize`, `tools/list` (built-in `execute_lua` + registered tools), `tools/call` (by name or inline source) |
+| MCP | `initialize`, `tools/list` (built-in `execute_lua` + registered tools), `tools/call` (by name or inline source, with timeout), `tools/cancel` |
 | Config | MBXC pack/unpack, JSON file persistence, dotted-key get/set |
 | xiaotu | set, get, show, validate, pack, unpack |
 | Security | mTLS transport, `-gen-cert` CA + server cert generation |
 
 Not yet implemented (defined in proto, return `Unimplemented` or are deferred):
-`CancelExecution`, `StreamScriptUpdates`, `PolicyService`, and all services in
+`StreamScriptUpdates`, `PolicyService`, and all services in
 `proto/lua/` (VM pool, sandbox, debugger, events). `xiaotu configure`
 (interactive) is a stub - use the individual subcommands.
 

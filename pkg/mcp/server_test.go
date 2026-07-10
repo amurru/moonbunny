@@ -252,3 +252,58 @@ func TestToolsListNilRegistry(t *testing.T) {
 		t.Fatalf("nil registry should expose only execute_lua, got %v", tools)
 	}
 }
+
+func TestToolsCallTimeout(t *testing.T) {
+	srv := newTestServer(t)
+	out := call(t, srv, Command{
+		Method: "tools/call",
+		Params: map[string]interface{}{
+			"source":  `system.execute("sleep 10")`,
+			"timeout": 0.1,
+		},
+	})
+	if out["isError"] != true {
+		t.Fatalf("expected isError=true for timeout, got %v", out)
+	}
+	content := out["content"].([]interface{})
+	text := content[0].(map[string]interface{})["text"].(string)
+	if !strings.Contains(text, "context deadline exceeded") && !strings.Contains(text, "signal: killed") {
+		t.Fatalf("expected deadline exceeded or killed error, got %q", text)
+	}
+}
+
+func TestToolsCancelMissingID(t *testing.T) {
+	srv := newTestServer(t)
+	out := call(t, srv, Command{
+		Method: "tools/cancel",
+		Params: map[string]interface{}{},
+	})
+	if out["error"] == nil {
+		t.Fatal("expected error for missing execution_id")
+	}
+}
+
+func TestToolsCancelNotFound(t *testing.T) {
+	srv := newTestServer(t)
+	out := call(t, srv, Command{
+		Method: "tools/cancel",
+		Params: map[string]interface{}{"execution_id": "mcp-fake-123"},
+	})
+	content := out["content"].([]interface{})
+	text := content[0].(map[string]interface{})["text"].(string)
+	if text != "execution not found or already completed" {
+		t.Fatalf("unexpected message: %q", text)
+	}
+}
+
+func TestToolsCallExecuteLuaSchemaIncludesTimeout(t *testing.T) {
+	srv := newTestServer(t)
+	out := call(t, srv, Command{Method: "tools/list"})
+	tools := out["tools"].([]interface{})
+	tool := tools[0].(map[string]interface{})
+	schema := tool["inputSchema"].(map[string]interface{})
+	props := schema["properties"].(map[string]interface{})
+	if _, ok := props["timeout"]; !ok {
+		t.Fatal("execute_lua schema missing timeout property")
+	}
+}

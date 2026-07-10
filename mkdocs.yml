@@ -1,0 +1,75 @@
+site_name: Moonbunny
+site_description: Intelligence security spearhead tool -- embedded Lua scripting engine, gRPC API, and MCP interface
+repo_url: https://github.com/shodow/moonbunny
+edit_uri: edit/main/docs/
+site_author: shodow
+
+theme:
+  name: material
+  palette:
+    - scheme: default
+      primary: indigo
+      accent: indigo
+      toggle:
+        icon: material/brightness-7
+        name: Switch to dark mode
+    - scheme: slate
+      primary: indigo
+      accent: indigo
+      toggle:
+        icon: material/brightness-4
+        name: Switch to light mode
+  features:
+    - navigation.instant
+    - navigation.tracking
+    - navigation.sections
+    - navigation.expand
+    - navigation.top
+    - search.suggest
+    - search.highlight
+    - content.code.copy
+    - content.code.annotate
+    - content.tabs.link
+
+markdown_extensions:
+  - admonition
+  - pymdownx.details
+  - pymdownx.superfences
+  - pymdownx.tabbed:
+      alternate_style: true
+  - pymdownx.highlight:
+      anchor_linenums: true
+      line_spans: __span
+      pygments_lang_class: true
+  - pymdownx.inlinehilite
+  - pymdownx.snippets
+  - pymdownx.keys
+  - toc:
+      permalink: true
+
+nav:
+  - Home: index.md
+  - Getting Started: getting-started.md
+  - Architecture: architecture.md
+  - Guides:
+      - gRPC API: guides/grpc-api.md
+      - MCP Interface: guides/mcp-interface.md
+      - Lua Scripts: guides/lua-scripts.md
+  - Reference:
+      - Configuration: reference/configuration.md
+      - xiaotu CLI: reference/xiaotu.md
+      - Protocol Buffers: reference/proto.md
+  - Security: security.md
+  - Development: development.md
+  - Internal:
+      - Architecture Overview: internal/01-architecture-overview.md
+      - Component Specifications: internal/02-component-specifications.md
+      - Configuration Schema: internal/03-configuration-schema.md
+
+extra:
+  social:
+    - icon: fontawesome/brands/github
+      link: https://github.com/shodow/moonbunny
+  generator: false
+
+copyright: Copyright &copy; 2024 shodow. MIT License.

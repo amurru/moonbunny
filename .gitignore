@@ -48,3 +48,6 @@ tags
 
 .omc/
 .omo/
+
+# MkDocs build output
+site/

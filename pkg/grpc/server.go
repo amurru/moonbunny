@@ -58,11 +58,14 @@ type Server struct {
 	tools   map[string]*storedTool
 
 	startedAt time.Time
-	requests  int64 // atomic; total unary RPC invocations
+	requests  int64
 
 	execMu       sync.Mutex
 	executions   []*executionRecord
 	execCounters execCounters
+
+	activeMu         sync.Mutex
+	activeExecutions map[string]*activeExecution
 }
 
 // execCounters holds aggregate execution statistics, guarded by execMu.
@@ -77,7 +80,6 @@ type execCounters struct {
 	byScript      map[string]int64
 }
 
-// executionRecord is a retained entry for one Execute invocation.
 type executionRecord struct {
 	id            string
 	scriptName    string
@@ -87,6 +89,16 @@ type executionRecord struct {
 	duration      time.Duration
 	succeeded     bool
 	outputPreview string
+}
+
+type activeExecution struct {
+	id            string
+	scriptName    string
+	functionName  string
+	startedAt     time.Time
+	cancel        context.CancelFunc
+	done          chan struct{}
+	result        *pb.ExecutionResult
 }
 
 // storedScript is the registry entry for a loaded script.
@@ -156,12 +168,13 @@ func NewServer(cfg *config.Config) (*Server, error) {
 	engine.RegisterNetworkModule()
 
 	return &Server{
-		cfg:          cfg,
-		engine:       engine,
-		scripts:      make(map[string]*storedScript),
-		tools:        make(map[string]*storedTool),
-		startedAt:    time.Now(),
-		execCounters: execCounters{byScript: make(map[string]int64)},
+		cfg:              cfg,
+		engine:           engine,
+		scripts:          make(map[string]*storedScript),
+		tools:            make(map[string]*storedTool),
+		startedAt:        time.Now(),
+		execCounters:     execCounters{byScript: make(map[string]int64)},
+		activeExecutions: make(map[string]*activeExecution),
 	}, nil
 }
 
@@ -293,8 +306,7 @@ func (s *Server) LoadScript(_ context.Context, req *pb.LoadScriptRequest) (*pb.L
 		return nil, err
 	}
 
-	// Load (run once) so the script's globals/functions are defined in the VM.
-	if _, err := s.engine.Execute(source); err != nil {
+	if _, err := s.engine.Execute(context.Background(), source); err != nil {
 		s.log(remote.LevelWarn, fmt.Sprintf("load failed for %q: %v", req.Name, err))
 		return &pb.LoadScriptResponse{
 			Success: false,
@@ -356,7 +368,7 @@ func (s *Server) ReloadScript(_ context.Context, req *pb.ReloadScriptRequest) (*
 	if !ok {
 		return nil, status.Errorf(codes.NotFound, "script %q not found", req.Name)
 	}
-	if _, err := s.engine.Execute(sc.source); err != nil {
+	if _, err := s.engine.Execute(context.Background(), sc.source); err != nil {
 		return &pb.ReloadScriptResponse{
 			Success: false,
 			Message: fmt.Sprintf("reload failed: %v", err),
@@ -521,7 +533,7 @@ func (s *Server) GetToolDetails(_ context.Context, req *pb.GetToolDetailsRequest
 // missing/disabled, backing script gone) are returned as gRPC status errors;
 // Lua runtime failures are returned in the response with Success=false, mirroring
 // ExecutionService.Execute.
-func (s *Server) CallTool(_ context.Context, req *pb.CallToolRequest) (*pb.CallToolResponse, error) {
+func (s *Server) CallTool(ctx context.Context, req *pb.CallToolRequest) (*pb.CallToolResponse, error) {
 	if req.Name == "" {
 		return nil, status.Error(codes.InvalidArgument, "name is required")
 	}
@@ -548,7 +560,7 @@ func (s *Server) CallTool(_ context.Context, req *pb.CallToolRequest) (*pb.CallT
 		}, nil
 	}
 
-	out, runErr := s.engine.CallFunctionTable(source, t.functionName, req.Arguments)
+	out, runErr := s.engine.CallFunctionTable(ctx, source, t.functionName, req.Arguments)
 	dur := time.Since(start)
 	if runErr != nil {
 		s.log(remote.LevelError, fmt.Sprintf("call tool %q failed: %v", req.Name, runErr))
@@ -603,7 +615,7 @@ func (s *Server) CallRegisteredTool(name string, args map[string]string) (string
 	if err != nil {
 		return "", err
 	}
-	return s.engine.CallFunctionTable(source, t.functionName, args)
+	return s.engine.CallFunctionTable(context.Background(), source, t.functionName, args)
 }
 
 // ============================================================================
@@ -612,7 +624,46 @@ func (s *Server) CallRegisteredTool(name string, args map[string]string) (string
 
 // Execute runs a single request synchronously and records it in the history.
 func (s *Server) Execute(_ context.Context, req *pb.ExecuteRequest) (*pb.ExecuteResponse, error) {
-	return s.executeOne(req), nil
+	source, err := s.resolveSource(req.ScriptName, req.Source, "")
+	if err != nil {
+		execID := fmt.Sprintf("exec-%d", time.Now().UnixNano())
+		result := &pb.ExecutionResult{
+			Status:      pb.ExecutionStatus_EXECUTION_STATUS_FAILED,
+			Error:       err.Error(),
+			StartedAt:   timestamppb.Now(),
+			CompletedAt: timestamppb.Now(),
+		}
+		s.record(execID, req, result, time.Now())
+		return &pb.ExecuteResponse{ExecutionId: execID, Result: result}, nil
+	}
+
+	execID := fmt.Sprintf("exec-%d", time.Now().UnixNano())
+	ctx, cancel := context.WithCancel(context.Background())
+	ae := &activeExecution{
+		id:          execID,
+		scriptName:  req.ScriptName,
+		functionName: req.FunctionName,
+		startedAt:   time.Now(),
+		cancel:      cancel,
+		done:        make(chan struct{}),
+	}
+
+	s.activeMu.Lock()
+	s.activeExecutions[execID] = ae
+	s.activeMu.Unlock()
+
+	go func() {
+		defer close(ae.done)
+		resp := s.executeOne(ctx, source, req)
+		ae.result = resp.Result
+		s.record(execID, req, resp.Result, ae.startedAt)
+		s.activeMu.Lock()
+		delete(s.activeExecutions, execID)
+		s.activeMu.Unlock()
+	}()
+
+	<-ae.done
+	return &pb.ExecuteResponse{ExecutionId: execID, Result: ae.result}, nil
 }
 
 // ExecuteStream runs a script and streams captured output line-by-line as OUTPUT
@@ -648,8 +699,39 @@ func (s *Server) ExecuteStream(req *pb.ExecuteRequest, stream pb.ExecutionServic
 	execID := fmt.Sprintf("exec-%d", time.Now().UnixNano())
 	start := time.Now()
 
+	ctx, cancel := context.WithCancel(context.Background())
+	ae := &activeExecution{
+		id:           execID,
+		scriptName:   req.ScriptName,
+		functionName: req.FunctionName,
+		startedAt:    start,
+		cancel:       cancel,
+		done:         make(chan struct{}),
+	}
+
+	s.activeMu.Lock()
+	s.activeExecutions[execID] = ae
+	s.activeMu.Unlock()
+
+	defer func() {
+		s.activeMu.Lock()
+		delete(s.activeExecutions, execID)
+		s.activeMu.Unlock()
+	}()
+
 	go func() {
-		out, err := s.engine.Execute(source)
+		defer close(ae.done)
+		out, err := s.engine.Execute(ctx, source)
+		result := &pb.ExecutionResult{
+			Status:    pb.ExecutionStatus_EXECUTION_STATUS_COMPLETED,
+			Output:    out,
+			StartedAt: timestamppb.New(start),
+		}
+		if err != nil {
+			result.Status = pb.ExecutionStatus_EXECUTION_STATUS_FAILED
+			result.Error = err.Error()
+		}
+		ae.result = result
 		close(lines)
 		resCh <- runResult{out, err}
 	}()
@@ -696,7 +778,24 @@ func (s *Server) ExecuteBatch(_ context.Context, req *pb.ExecuteBatchRequest) (*
 	responses := make([]*pb.ExecuteResponse, 0, len(req.Requests))
 	var successful, failed int32
 	for _, r := range req.Requests {
-		resp := s.executeOne(r)
+		source, err := s.resolveSource(r.ScriptName, r.Source, "")
+		if err != nil {
+			execID := fmt.Sprintf("exec-%d", time.Now().UnixNano())
+			resp := &pb.ExecuteResponse{
+				ExecutionId: execID,
+				Result: &pb.ExecutionResult{
+					Status:      pb.ExecutionStatus_EXECUTION_STATUS_FAILED,
+					Error:       err.Error(),
+					StartedAt:   timestamppb.Now(),
+					CompletedAt: timestamppb.Now(),
+				},
+			}
+			responses = append(responses, resp)
+			failed++
+			continue
+		}
+		resp := s.executeOne(context.Background(), source, r)
+		resp.ExecutionId = fmt.Sprintf("exec-%d", time.Now().UnixNano())
 		responses = append(responses, resp)
 		if resp.Result.Status == pb.ExecutionStatus_EXECUTION_STATUS_COMPLETED {
 			successful++
@@ -712,8 +811,23 @@ func (s *Server) ExecuteBatch(_ context.Context, req *pb.ExecuteBatchRequest) (*
 	}, nil
 }
 
-// GetExecutionStatus looks up a past execution by ID.
 func (s *Server) GetExecutionStatus(_ context.Context, req *pb.GetExecutionStatusRequest) (*pb.GetExecutionStatusResponse, error) {
+	s.activeMu.Lock()
+	ae, active := s.activeExecutions[req.ExecutionId]
+	s.activeMu.Unlock()
+
+	if active {
+		elapsed := time.Since(ae.startedAt)
+		return &pb.GetExecutionStatusResponse{
+			ExecutionId:  ae.id,
+			Status:       pb.ExecutionStatus_EXECUTION_STATUS_RUNNING,
+			ElapsedTime:  durationpb.New(elapsed),
+			StartedAt:    timestamppb.New(ae.startedAt),
+			ScriptName:   ae.scriptName,
+			FunctionName: ae.functionName,
+		}, nil
+	}
+
 	s.execMu.Lock()
 	defer s.execMu.Unlock()
 	for _, r := range s.executions {
@@ -732,7 +846,53 @@ func (s *Server) GetExecutionStatus(_ context.Context, req *pb.GetExecutionStatu
 	return nil, status.Errorf(codes.NotFound, "execution %q not found", req.ExecutionId)
 }
 
-// ListExecutions returns retained execution records, optionally filtered.
+// CancelExecution cancels a running execution. A graceful cancel calls the
+// context cancel function so anything checking ctx.Done() can exit cleanly.
+// A force cancel additionally replaces the Lua VM (Reset), re-registers
+// modules, and reloads all stored scripts so the engine is usable again.
+func (s *Server) CancelExecution(_ context.Context, req *pb.CancelExecutionRequest) (*pb.CancelExecutionResponse, error) {
+	s.activeMu.Lock()
+	ae, active := s.activeExecutions[req.ExecutionId]
+	s.activeMu.Unlock()
+
+	if !active {
+		return &pb.CancelExecutionResponse{
+			Success: false,
+			Message: fmt.Sprintf("execution %q not found or already completed", req.ExecutionId),
+		}, nil
+	}
+
+	ae.cancel()
+
+	if req.Force {
+		s.engine.Reset()
+		s.engine.RegisterSystemModule()
+		s.engine.RegisterIOModule()
+		s.engine.RegisterNetworkModule()
+		s.reloadAllScripts()
+		s.log(remote.LevelWarn, fmt.Sprintf("force-cancelled execution %s, VM reset", req.ExecutionId))
+		return &pb.CancelExecutionResponse{
+			Success: true,
+			Message: "execution force-cancelled, VM reset",
+		}, nil
+	}
+
+	s.log(remote.LevelInfo, fmt.Sprintf("cancelled execution %s", req.ExecutionId))
+	return &pb.CancelExecutionResponse{
+		Success: true,
+		Message: "execution cancelled",
+	}, nil
+}
+
+func (s *Server) reloadAllScripts() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, sc := range s.scripts {
+		if _, err := s.engine.Execute(context.Background(), sc.source); err != nil {
+			s.log(remote.LevelWarn, fmt.Sprintf("failed to reload script %s after reset: %v", sc.name, err))
+		}
+	}
+}
 func (s *Server) ListExecutions(_ context.Context, req *pb.ListExecutionsRequest) (*pb.ListExecutionsResponse, error) {
 	s.execMu.Lock()
 	recs := make([]*executionRecord, len(s.executions))
@@ -755,39 +915,32 @@ func (s *Server) ListExecutions(_ context.Context, req *pb.ListExecutionsRequest
 	}, nil
 }
 
-// executeOne resolves and runs a single request, always returning a response
-// (failures become FAILED results rather than transport errors).
-func (s *Server) executeOne(req *pb.ExecuteRequest) *pb.ExecuteResponse {
-	execID := fmt.Sprintf("exec-%d", time.Now().UnixNano())
+func (s *Server) executeOne(ctx context.Context, source string, req *pb.ExecuteRequest) *pb.ExecuteResponse {
 	start := time.Now()
 	result := &pb.ExecutionResult{StartedAt: timestamppb.New(start)}
-
-	source, err := s.resolveSource(req.ScriptName, req.Source, "")
-	if err != nil {
-		result.Status = pb.ExecutionStatus_EXECUTION_STATUS_FAILED
-		result.Error = err.Error()
-		result.CompletedAt = timestamppb.New(time.Now())
-		result.ExecutionTime = durationpb.New(time.Since(start))
-		s.record(execID, req, result, start)
-		return &pb.ExecuteResponse{ExecutionId: execID, Result: result}
-	}
 
 	for k, v := range req.Environment {
 		s.engine.SetGlobal(k, v)
 	}
 
 	var output string
+	var err error
 	if req.FunctionName != "" {
-		output, err = s.engine.CallFunction(source, req.FunctionName, req.Args)
+		output, err = s.engine.CallFunction(ctx, source, req.FunctionName, req.Args)
 	} else {
-		output, err = s.engine.Execute(source)
+		output, err = s.engine.Execute(ctx, source)
 	}
 
 	result.ExecutionTime = durationpb.New(time.Since(start))
 	result.CompletedAt = timestamppb.New(time.Now())
 	if err != nil {
-		result.Status = pb.ExecutionStatus_EXECUTION_STATUS_FAILED
-		result.Error = err.Error()
+		if ctx.Err() != nil {
+			result.Status = pb.ExecutionStatus_EXECUTION_STATUS_CANCELLED
+			result.Error = "execution cancelled"
+		} else {
+			result.Status = pb.ExecutionStatus_EXECUTION_STATUS_FAILED
+			result.Error = err.Error()
+		}
 		s.log(remote.LevelError, fmt.Sprintf("execute failed (%s): %v", req.ScriptName, err))
 	} else {
 		result.Status = pb.ExecutionStatus_EXECUTION_STATUS_COMPLETED
@@ -795,8 +948,7 @@ func (s *Server) executeOne(req *pb.ExecuteRequest) *pb.ExecuteResponse {
 		s.log(remote.LevelInfo, fmt.Sprintf("executed (%s) in %s", req.ScriptName, result.ExecutionTime.AsDuration()))
 	}
 
-	s.record(execID, req, result, start)
-	return &pb.ExecuteResponse{ExecutionId: execID, Result: result}
+	return &pb.ExecuteResponse{Result: result}
 }
 
 // record stores an execution in the bounded history and updates aggregate

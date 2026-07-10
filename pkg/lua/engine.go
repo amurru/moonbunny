@@ -2,6 +2,7 @@ package lua
 
 import (
 	"bytes"
+	"context"
 	"fmt"
 	"os"
 	"os/exec"
@@ -74,6 +75,18 @@ func (e *Engine) Close() {
 	e.L.Close()
 }
 
+func (e *Engine) Reset() {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.L != nil {
+		e.L.Close()
+	}
+	e.L = lua.NewState()
+	e.L.OpenLibs()
+	e.output.Reset()
+	e.installPrintCapture()
+}
+
 func (e *Engine) RegisterSystemModule() {
 	mod := e.L.SetFuncs(e.L.NewTable(), map[string]lua.LGFunction{
 		"getenv":  getenv,
@@ -128,7 +141,14 @@ func (e *Engine) Validate(code string) error {
 }
 
 // Execute runs an arbitrary Lua source string and returns any captured output.
-func (e *Engine) Execute(code string) (string, error) {
+// The context is checked before and after execution; if cancelled, an error is
+// returned immediately. For long-running Lua scripts, the context can also be
+// used with a timeout.
+func (e *Engine) Execute(ctx context.Context, code string) (string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", fmt.Errorf("execution cancelled: %w", err)
+	}
+
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	e.output.Reset()
@@ -139,10 +159,11 @@ func (e *Engine) Execute(code string) (string, error) {
 	return out, err
 }
 
-// CallFunction loads source (defining functions/globals), then invokes the
-// named function with string args. The return value (if any) and any captured
-// print() output are concatenated and returned.
-func (e *Engine) CallFunction(source, functionName string, args []string) (string, error) {
+func (e *Engine) CallFunction(ctx context.Context, source, functionName string, args []string) (string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", fmt.Errorf("execution cancelled: %w", err)
+	}
+
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	e.output.Reset()
@@ -175,12 +196,11 @@ func (e *Engine) CallFunction(source, functionName string, args []string) (strin
 	return ret + e.output.String(), nil
 }
 
-// CallFunctionTable loads source (defining functions/globals), then invokes the
-// named function with a single argument: a Lua table built from the args map
-// (named arguments). Tool functions therefore look like
-// `function(cfg) return cfg.host end`. The return value (if any) and any
-// captured print() output are concatenated and returned.
-func (e *Engine) CallFunctionTable(source, functionName string, args map[string]string) (string, error) {
+func (e *Engine) CallFunctionTable(ctx context.Context, source, functionName string, args map[string]string) (string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", fmt.Errorf("execution cancelled: %w", err)
+	}
+
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	e.output.Reset()

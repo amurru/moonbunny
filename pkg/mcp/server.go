@@ -251,7 +251,7 @@ func (s *Server) callTool(params map[string]interface{}) map[string]interface{} 
 		return map[string]interface{}{"error": "missing or empty 'source' parameter"}
 	}
 
-	output, err := s.engine.Execute(source)
+	output, err := s.engine.Execute(context.Background(), source)
 	text := output
 	isError := false
 	if err != nil {

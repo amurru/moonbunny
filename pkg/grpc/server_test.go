@@ -4,10 +4,12 @@ import (
 	"context"
 	"net"
 	"testing"
+	"time"
 
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/test/bufconn"
+	"google.golang.org/protobuf/types/known/durationpb"
 	"google.golang.org/protobuf/types/known/emptypb"
 
 	"shodow/moonbunny/pkg/config"
@@ -145,6 +147,120 @@ func TestValidateScript(t *testing.T) {
 	}
 }
 
+func TestCancelExecutionUnknown(t *testing.T) {
+	ctx, conn := newTestClient(t)
+	c := pb.NewExecutionServiceClient(conn)
+
+	resp, err := c.CancelExecution(ctx, &pb.CancelExecutionRequest{ExecutionId: "exec-nonexistent"})
+	if err != nil {
+		t.Fatalf("CancelExecution: %v", err)
+	}
+	if resp.Success {
+		t.Fatal("expected success=false for unknown execution")
+	}
+}
+
+func TestForceCancelUnknownExecution(t *testing.T) {
+	ctx, conn := newTestClient(t)
+	c := pb.NewExecutionServiceClient(conn)
+
+	resp, err := c.CancelExecution(ctx, &pb.CancelExecutionRequest{
+		ExecutionId: "exec-nonexistent",
+		Force:       true,
+	})
+	if err != nil {
+		t.Fatalf("CancelExecution: %v", err)
+	}
+	if resp.Success {
+		t.Fatal("expected success=false for unknown execution")
+	}
+}
+
+func TestExecuteAndCancelThenReexecute(t *testing.T) {
+	ctx, conn := newTestClient(t)
+	ec := pb.NewExecutionServiceClient(conn)
+
+	resp, err := ec.Execute(ctx, &pb.ExecuteRequest{Source: `print("first")`})
+	if err != nil {
+		t.Fatalf("Execute: %v", err)
+	}
+	if resp.Result.Output != "first\n" {
+		t.Fatalf("output = %q", resp.Result.Output)
+	}
+
+	cancelResp, err := ec.CancelExecution(ctx, &pb.CancelExecutionRequest{
+		ExecutionId: resp.ExecutionId,
+	})
+	if err != nil {
+		t.Fatalf("CancelExecution: %v", err)
+	}
+	if cancelResp.Success {
+		t.Fatal("expected success=false for completed execution")
+	}
+
+	resp2, err := ec.Execute(ctx, &pb.ExecuteRequest{Source: `print("second")`})
+	if err != nil {
+		t.Fatalf("Execute after cancel: %v", err)
+	}
+	if resp2.Result.Output != "second\n" {
+		t.Fatalf("output = %q", resp2.Result.Output)
+	}
+}
+
+func TestCancelAlreadyCompleted(t *testing.T) {
+	ctx, conn := newTestClient(t)
+	ec := pb.NewExecutionServiceClient(conn)
+
+	// Run a quick script that will complete immediately
+	resp, err := ec.Execute(ctx, &pb.ExecuteRequest{Source: `print("done")`})
+	if err != nil {
+		t.Fatalf("Execute: %v", err)
+	}
+
+	// Try to cancel the already-completed execution
+	cancelResp, err := ec.CancelExecution(ctx, &pb.CancelExecutionRequest{
+		ExecutionId: resp.ExecutionId,
+	})
+	if err != nil {
+		t.Fatalf("CancelExecution: %v", err)
+	}
+	if cancelResp.Success {
+		t.Fatal("expected success=false for completed execution")
+	}
+}
+
+func TestGetExecutionStatusCompleted(t *testing.T) {
+	ctx, conn := newTestClient(t)
+	ec := pb.NewExecutionServiceClient(conn)
+
+	resp, err := ec.Execute(ctx, &pb.ExecuteRequest{Source: `print("hello")`})
+	if err != nil {
+		t.Fatalf("Execute: %v", err)
+	}
+
+	statusResp, err := ec.GetExecutionStatus(ctx, &pb.GetExecutionStatusRequest{
+		ExecutionId: resp.ExecutionId,
+	})
+	if err != nil {
+		t.Fatalf("GetExecutionStatus: %v", err)
+	}
+	if statusResp.Status != pb.ExecutionStatus_EXECUTION_STATUS_COMPLETED {
+		t.Fatalf("expected COMPLETED, got %v", statusResp.Status)
+	}
+}
+
+func TestGetExecutionStatusNotFound(t *testing.T) {
+	ctx, conn := newTestClient(t)
+	c := pb.NewExecutionServiceClient(conn)
+
+	_, err := c.GetExecutionStatus(ctx, &pb.GetExecutionStatusRequest{
+		ExecutionId: "exec-nonexistent",
+	})
+	if err == nil {
+		t.Fatal("expected error for unknown execution")
+	}
+}
+
 func TestStatusHealthAndVersion(t *testing.T) {
 	ctx, conn := newTestClient(t)
 	c := pb.NewStatusServiceClient(conn)
@@ -163,5 +279,37 @@ func TestStatusHealthAndVersion(t *testing.T) {
 	}
 	if v.Version == "" || v.GoVersion == "" {
 		t.Fatalf("missing version info: %+v", v)
+	}
+}
+
+func TestExecuteTimeout(t *testing.T) {
+	_, conn := newTestClient(t)
+	ec := pb.NewExecutionServiceClient(conn)
+
+	execDone := make(chan struct{})
+	var execResp *pb.ExecuteResponse
+	go func() {
+		defer close(execDone)
+		resp, err := ec.Execute(context.Background(), &pb.ExecuteRequest{
+			Source: `system.execute("sleep 10")`,
+			Options: &pb.ExecutionOptions{
+				Timeout: durationpb.New(50 * time.Millisecond),
+			},
+		})
+		if err == nil {
+			execResp = resp
+		}
+	}()
+
+	<-execDone
+
+	if execResp == nil {
+		t.Fatal("expected response")
+	}
+	if execResp.Result.Status != pb.ExecutionStatus_EXECUTION_STATUS_TIMEOUT {
+		t.Fatalf("expected TIMEOUT, got %v", execResp.Result.Status)
+	}
+	if execResp.Result.Error != "execution timed out" {
+		t.Fatalf("expected timeout error message, got %q", execResp.Result.Error)
 	}
 }

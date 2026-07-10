@@ -639,6 +639,9 @@ func (s *Server) Execute(_ context.Context, req *pb.ExecuteRequest) (*pb.Execute
 
 	execID := fmt.Sprintf("exec-%d", time.Now().UnixNano())
 	ctx, cancel := context.WithCancel(context.Background())
+	if req.Options != nil && req.Options.Timeout != nil {
+		ctx, cancel = context.WithTimeout(context.Background(), req.Options.Timeout.AsDuration())
+	}
 	ae := &activeExecution{
 		id:          execID,
 		scriptName:  req.ScriptName,
@@ -700,6 +703,9 @@ func (s *Server) ExecuteStream(req *pb.ExecuteRequest, stream pb.ExecutionServic
 	start := time.Now()
 
 	ctx, cancel := context.WithCancel(context.Background())
+	if req.Options != nil && req.Options.Timeout != nil {
+		ctx, cancel = context.WithTimeout(context.Background(), req.Options.Timeout.AsDuration())
+	}
 	ae := &activeExecution{
 		id:           execID,
 		scriptName:   req.ScriptName,
@@ -934,7 +940,10 @@ func (s *Server) executeOne(ctx context.Context, source string, req *pb.ExecuteR
 	result.ExecutionTime = durationpb.New(time.Since(start))
 	result.CompletedAt = timestamppb.New(time.Now())
 	if err != nil {
-		if ctx.Err() != nil {
+		if ctx.Err() == context.DeadlineExceeded {
+			result.Status = pb.ExecutionStatus_EXECUTION_STATUS_TIMEOUT
+			result.Error = "execution timed out"
+		} else if ctx.Err() != nil {
 			result.Status = pb.ExecutionStatus_EXECUTION_STATUS_CANCELLED
 			result.Error = "execution cancelled"
 		} else {

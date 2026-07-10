@@ -152,8 +152,10 @@ func (e *Engine) Execute(ctx context.Context, code string) (string, error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	e.output.Reset()
+	e.L.SetContext(ctx)
 
 	err := e.L.DoString(code)
+	e.L.RemoveContext()
 	out := e.output.String()
 	e.output.Reset()
 	return out, err
@@ -168,6 +170,8 @@ func (e *Engine) CallFunction(ctx context.Context, source, functionName string, 
 	defer e.mu.Unlock()
 	e.output.Reset()
 	defer e.output.Reset()
+	e.L.SetContext(ctx)
+	defer e.L.RemoveContext()
 
 	if err := e.L.DoString(source); err != nil {
 		return e.output.String(), err
@@ -205,6 +209,8 @@ func (e *Engine) CallFunctionTable(ctx context.Context, source, functionName str
 	defer e.mu.Unlock()
 	e.output.Reset()
 	defer e.output.Reset()
+	e.L.SetContext(ctx)
+	defer e.L.RemoveContext()
 
 	if err := e.L.DoString(source); err != nil {
 		return e.output.String(), err
@@ -253,7 +259,11 @@ func setenv(L *lua.LState) int {
 
 func executeCommand(L *lua.LState) int {
 	cmd := L.CheckString(1)
-	output, err := exec.Command("sh", "-c", cmd).CombinedOutput()
+	ctx := L.Context()
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	output, err := exec.CommandContext(ctx, "sh", "-c", cmd).CombinedOutput()
 	if err != nil {
 		L.Push(lua.LNil)
 		L.Push(lua.LString(err.Error()))

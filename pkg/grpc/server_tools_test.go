@@ -2,9 +2,11 @@ package grpc_test
 
 import (
 	"testing"
+	"time"
 
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/types/known/emptypb"
 
 	pb "shodow/moonbunny/proto"
 )
@@ -266,4 +268,159 @@ func TestUnregisterTool(t *testing.T) {
 	}
 	_, err := tc.UnregisterTool(ctx, &pb.UnregisterToolRequest{Name: "gone"})
 	requireCode(t, err, codes.NotFound)
+}
+
+func TestUpdateTool(t *testing.T) {
+	ctx, conn := newTestClient(t)
+	sc := pb.NewScriptServiceClient(conn)
+	tc := pb.NewToolRegistryServiceClient(conn)
+
+	if _, err := sc.LoadScript(ctx, &pb.LoadScriptRequest{Name: "s", Source: `function f() return "ok" end`}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tc.RegisterTool(ctx, &pb.RegisterToolRequest{
+		Name:         "t1",
+		ScriptName:   "s",
+		FunctionName: "f",
+		Enabled:      true,
+		Description:  "original",
+		Category:     "net",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	description := "updated"
+	category := "fs"
+	enabled := false
+	schema := `{"type":"object"}`
+	res, err := tc.UpdateTool(ctx, &pb.UpdateToolRequest{
+		Name:        "t1",
+		Description: &description,
+		Category:    &category,
+		Enabled:     &enabled,
+		InputSchema: &schema,
+		Metadata:    map[string]string{"k": "v"},
+	})
+	if err != nil {
+		t.Fatalf("UpdateTool: %v", err)
+	}
+	if !res.Success {
+		t.Fatalf("UpdateTool reported failure: %s", res.Message)
+	}
+	if res.Tool.Name != "t1" || res.Tool.Description != "updated" || res.Tool.Category != "fs" || res.Tool.Enabled {
+		t.Fatalf("unexpected tool after update: %+v", res.Tool)
+	}
+
+	// Partial update: only description.
+	newDesc := "partial"
+	_, err = tc.UpdateTool(ctx, &pb.UpdateToolRequest{Name: "t1", Description: &newDesc})
+	if err != nil {
+		t.Fatalf("partial UpdateTool: %v", err)
+	}
+	det, _ := tc.GetToolDetails(ctx, &pb.GetToolDetailsRequest{Name: "t1"})
+	if det.Info.Description != "partial" || det.Info.Category != "fs" {
+		t.Fatalf("partial update overwrote other fields: %+v", det.Info)
+	}
+}
+
+func TestUpdateToolNotFound(t *testing.T) {
+	ctx, conn := newTestClient(t)
+	tc := pb.NewToolRegistryServiceClient(conn)
+	_, err := tc.UpdateTool(ctx, &pb.UpdateToolRequest{Name: "ghost"})
+	requireCode(t, err, codes.NotFound)
+}
+
+func TestUpdateToolValidationErrors(t *testing.T) {
+	ctx, conn := newTestClient(t)
+	tc := pb.NewToolRegistryServiceClient(conn)
+	_, err := tc.UpdateTool(ctx, &pb.UpdateToolRequest{})
+	requireCode(t, err, codes.InvalidArgument)
+}
+
+func TestToolEventsViaStream(t *testing.T) {
+	ctx, conn := newTestClient(t)
+	sc := pb.NewScriptServiceClient(conn)
+	tc := pb.NewToolRegistryServiceClient(conn)
+
+	if _, err := sc.LoadScript(ctx, &pb.LoadScriptRequest{Name: "s", Source: `function f() return "ok" end`}); err != nil {
+		t.Fatal(err)
+	}
+
+	stream, err := sc.StreamScriptUpdates(ctx, &emptypb.Empty{})
+	if err != nil {
+		t.Fatalf("StreamScriptUpdates: %v", err)
+	}
+
+	events := make(chan *pb.ScriptUpdateEvent, 10)
+	go func() {
+		for i := 0; i < 2; i++ {
+			ev, err := stream.Recv()
+			if err != nil {
+				return
+			}
+			events <- ev
+		}
+	}()
+
+	if _, err := tc.RegisterTool(ctx, &pb.RegisterToolRequest{Name: "evt", ScriptName: "s", FunctionName: "f", Enabled: true}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tc.UnregisterTool(ctx, &pb.UnregisterToolRequest{Name: "evt"}); err != nil {
+		t.Fatal(err)
+	}
+
+	var got []*pb.ScriptUpdateEvent
+	timer := time.NewTimer(3 * time.Second)
+	defer timer.Stop()
+	for len(got) < 2 {
+		select {
+		case ev := <-events:
+			got = append(got, ev)
+		case <-timer.C:
+			t.Fatalf("expected at least 2 events, got %d", len(got))
+		}
+	}
+	if got[0].EventType != pb.ScriptUpdateEvent_EVENT_TYPE_TOOL_REGISTERED {
+		t.Fatalf("first event should be TOOL_REGISTERED, got %v", got[0].EventType)
+	}
+	if got[1].EventType != pb.ScriptUpdateEvent_EVENT_TYPE_TOOL_UNREGISTERED {
+		t.Fatalf("second event should be TOOL_UNREGISTERED, got %v", got[1].EventType)
+	}
+}
+
+func TestUnregisterToolResponseIncludesInfo(t *testing.T) {
+	ctx, conn := newTestClient(t)
+	sc := pb.NewScriptServiceClient(conn)
+	tc := pb.NewToolRegistryServiceClient(conn)
+
+	if _, err := sc.LoadScript(ctx, &pb.LoadScriptRequest{Name: "s", Source: `function f() return "ok" end`}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tc.RegisterTool(ctx, &pb.RegisterToolRequest{
+		Name:         "info-tool",
+		ScriptName:   "s",
+		FunctionName: "f",
+		Enabled:      true,
+		Description:  "a test tool",
+		Category:     "test",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	res, err := tc.UnregisterTool(ctx, &pb.UnregisterToolRequest{Name: "info-tool"})
+	if err != nil {
+		t.Fatalf("UnregisterTool: %v", err)
+	}
+	if !res.Success {
+		t.Fatalf("UnregisterTool reported failure: %s", res.Message)
+	}
+	if res.Tool == nil {
+		t.Fatal("expected Tool in UnregisterToolResponse, got nil")
+	}
+	if res.Tool.Name != "info-tool" {
+		t.Fatalf("expected tool name %q, got %q", "info-tool", res.Tool.Name)
+	}
+	if res.Tool.Description != "a test tool" {
+		t.Fatalf("expected description %q, got %q", "a test tool", res.Tool.Description)
+	}
 }

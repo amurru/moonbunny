@@ -160,6 +160,8 @@ message ScriptUpdateEvent {
     EVENT_TYPE_UNLOADED = 1;
     EVENT_TYPE_RELOADED = 2;
     EVENT_TYPE_MODIFIED = 3;
+    EVENT_TYPE_TOOL_REGISTERED = 4;
+    EVENT_TYPE_TOOL_UNREGISTERED = 5;
   }
   EventType event_type = 1;
   string script_name = 2;
@@ -483,6 +485,10 @@ service ToolRegistryService {
   rpc UnregisterTool(UnregisterToolRequest) returns (UnregisterToolResponse) {
   }
 
+  // Update a registered tool's metadata without unregister/re-register
+  rpc UpdateTool(UpdateToolRequest) returns (UpdateToolResponse) {
+  }
+
   // Call a tool directly (bypassing MCP)
   rpc CallTool(CallToolRequest) returns (CallToolResponse) {
   }
@@ -544,6 +550,22 @@ message UnregisterToolRequest {
 message UnregisterToolResponse {
   bool success = 1;
   string message = 2;
+  ToolInfo tool = 3;
+}
+
+message UpdateToolRequest {
+  string name = 1;
+  optional string description = 2;
+  optional string category = 3;
+  optional string input_schema = 4;
+  optional bool enabled = 5;
+  map<string, string> metadata = 6;
+}
+
+message UpdateToolResponse {
+  ToolInfo tool = 1;
+  bool success = 2;
+  string message = 3;
 }
 
 message CallToolRequest {

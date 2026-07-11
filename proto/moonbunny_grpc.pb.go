@@ -921,6 +921,8 @@ type ToolRegistryServiceClient interface {
 	RegisterTool(ctx context.Context, in *RegisterToolRequest, opts ...grpc.CallOption) (*RegisterToolResponse, error)
 	// Unregister a tool
 	UnregisterTool(ctx context.Context, in *UnregisterToolRequest, opts ...grpc.CallOption) (*UnregisterToolResponse, error)
+	// Update a registered tool's metadata without unregister/re-register
+	UpdateTool(ctx context.Context, in *UpdateToolRequest, opts ...grpc.CallOption) (*UpdateToolResponse, error)
 	// Call a tool directly (bypassing MCP)
 	CallTool(ctx context.Context, in *CallToolRequest, opts ...grpc.CallOption) (*CallToolResponse, error)
 }
@@ -969,6 +971,15 @@ func (c *toolRegistryServiceClient) UnregisterTool(ctx context.Context, in *Unre
 	return out, nil
 }
 
+func (c *toolRegistryServiceClient) UpdateTool(ctx context.Context, in *UpdateToolRequest, opts ...grpc.CallOption) (*UpdateToolResponse, error) {
+	out := new(UpdateToolResponse)
+	err := c.cc.Invoke(ctx, "/moonbunny.v1.ToolRegistryService/UpdateTool", in, out, opts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 func (c *toolRegistryServiceClient) CallTool(ctx context.Context, in *CallToolRequest, opts ...grpc.CallOption) (*CallToolResponse, error) {
 	out := new(CallToolResponse)
 	err := c.cc.Invoke(ctx, "/moonbunny.v1.ToolRegistryService/CallTool", in, out, opts...)
@@ -990,6 +1001,8 @@ type ToolRegistryServiceServer interface {
 	RegisterTool(context.Context, *RegisterToolRequest) (*RegisterToolResponse, error)
 	// Unregister a tool
 	UnregisterTool(context.Context, *UnregisterToolRequest) (*UnregisterToolResponse, error)
+	// Update a registered tool's metadata without unregister/re-register
+	UpdateTool(context.Context, *UpdateToolRequest) (*UpdateToolResponse, error)
 	// Call a tool directly (bypassing MCP)
 	CallTool(context.Context, *CallToolRequest) (*CallToolResponse, error)
 	mustEmbedUnimplementedToolRegistryServiceServer()
@@ -1010,6 +1023,9 @@ func (UnimplementedToolRegistryServiceServer) RegisterTool(context.Context, *Reg
 }
 func (UnimplementedToolRegistryServiceServer) UnregisterTool(context.Context, *UnregisterToolRequest) (*UnregisterToolResponse, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method UnregisterTool not implemented")
+}
+func (UnimplementedToolRegistryServiceServer) UpdateTool(context.Context, *UpdateToolRequest) (*UpdateToolResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method UpdateTool not implemented")
 }
 func (UnimplementedToolRegistryServiceServer) CallTool(context.Context, *CallToolRequest) (*CallToolResponse, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method CallTool not implemented")
@@ -1099,6 +1115,24 @@ func _ToolRegistryService_UnregisterTool_Handler(srv interface{}, ctx context.Co
 	return interceptor(ctx, in, info, handler)
 }
 
+func _ToolRegistryService_UpdateTool_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(UpdateToolRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(ToolRegistryServiceServer).UpdateTool(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: "/moonbunny.v1.ToolRegistryService/UpdateTool",
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(ToolRegistryServiceServer).UpdateTool(ctx, req.(*UpdateToolRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 func _ToolRegistryService_CallTool_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
 	in := new(CallToolRequest)
 	if err := dec(in); err != nil {
@@ -1139,6 +1173,10 @@ var ToolRegistryService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "UnregisterTool",
 			Handler:    _ToolRegistryService_UnregisterTool_Handler,
+		},
+		{
+			MethodName: "UpdateTool",
+			Handler:    _ToolRegistryService_UpdateTool_Handler,
 		},
 		{
 			MethodName: "CallTool",

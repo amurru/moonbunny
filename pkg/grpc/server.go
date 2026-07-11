@@ -538,6 +538,11 @@ func (s *Server) RegisterTool(_ context.Context, req *pb.RegisterToolRequest) (*
 		registeredAt: time.Now(),
 	}
 	s.tools[req.Name] = t
+	s.broadcastScriptUpdate(&pb.ScriptUpdateEvent{
+		EventType:  pb.ScriptUpdateEvent_EVENT_TYPE_TOOL_REGISTERED,
+		ScriptName: req.Name,
+		Timestamp:  timestamppb.Now(),
+	})
 	s.log(remote.LevelInfo, fmt.Sprintf("registered tool %q (script=%s fn=%s)", req.Name, req.ScriptName, req.FunctionName))
 	return &pb.RegisterToolResponse{Tool: t.toProto(), Success: true, Message: "registered"}, nil
 }
@@ -547,14 +552,54 @@ func (s *Server) UnregisterTool(_ context.Context, req *pb.UnregisterToolRequest
 		return nil, status.Error(codes.InvalidArgument, "name is required")
 	}
 	s.mu.Lock()
-	_, ok := s.tools[req.Name]
-	delete(s.tools, req.Name)
+	t, ok := s.tools[req.Name]
+	if ok {
+		delete(s.tools, req.Name)
+	}
 	s.mu.Unlock()
 	if !ok {
 		return nil, status.Errorf(codes.NotFound, "tool %q not found", req.Name)
 	}
+	s.broadcastScriptUpdate(&pb.ScriptUpdateEvent{
+		EventType:  pb.ScriptUpdateEvent_EVENT_TYPE_TOOL_UNREGISTERED,
+		ScriptName: req.Name,
+		Timestamp:  timestamppb.Now(),
+	})
 	s.log(remote.LevelInfo, fmt.Sprintf("unregistered tool %q", req.Name))
-	return &pb.UnregisterToolResponse{Success: true, Message: "unregistered"}, nil
+	return &pb.UnregisterToolResponse{Success: true, Message: "unregistered", Tool: t.toProto()}, nil
+}
+
+func (s *Server) UpdateTool(_ context.Context, req *pb.UpdateToolRequest) (*pb.UpdateToolResponse, error) {
+	if req.Name == "" {
+		return nil, status.Error(codes.InvalidArgument, "name is required")
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	t, ok := s.tools[req.Name]
+	if !ok {
+		return nil, status.Errorf(codes.NotFound, "tool %q not found", req.Name)
+	}
+	if req.Description != nil {
+		t.description = req.GetDescription()
+	}
+	if req.Category != nil {
+		t.category = req.GetCategory()
+	}
+	if req.InputSchema != nil {
+		t.inputSchema = req.GetInputSchema()
+	}
+	if req.Enabled != nil {
+		t.enabled = req.GetEnabled()
+	}
+	if len(req.Metadata) > 0 {
+		if t.metadata == nil {
+			t.metadata = make(map[string]string)
+		}
+		for k, v := range req.Metadata {
+			t.metadata[k] = v
+		}
+	}
+	return &pb.UpdateToolResponse{Tool: t.toProto(), Success: true, Message: "updated"}, nil
 }
 
 func (s *Server) ListTools(_ context.Context, req *pb.ListToolsRequest) (*pb.ListToolsResponse, error) {

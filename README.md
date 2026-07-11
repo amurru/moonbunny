@@ -28,7 +28,7 @@ Implemented and tested (race-clean):
 | `ScriptService` | List, Load, Unload, Reload, GetInfo, Validate, StreamScriptUpdates |
 | `ExecutionService` | Execute, ExecuteBatch, ExecuteStream (real-time), GetExecutionStatus, ListExecutions, CancelExecution, Timeout |
 | `StatusService` | GetHealth, GetVersion, GetStats, GetVMStats, GetExecutionStats |
-| `ToolRegistryService` | ListTools, GetToolDetails, RegisterTool, UnregisterTool, CallTool (named-arg Lua tools; registered tools also surface in MCP `tools/list`) |
+| `ToolRegistryService` | ListTools, GetToolDetails, RegisterTool, UnregisterTool, UpdateTool, CallTool (named-arg Lua tools; registered tools also surface in MCP `tools/list`) |
 | MCP | `initialize`, `tools/list` (built-in `execute_lua` + registered tools), `tools/call` (by name or inline source, with timeout), `tools/cancel` |
 | Config | MBXC pack/unpack, JSON file persistence, dotted-key get/set |
 | xiaotu | configure, set, get, show, validate, pack, unpack |

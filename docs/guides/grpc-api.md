@@ -20,6 +20,7 @@ Script lifecycle management.
 | `ReloadScript` | Reload a script (re-read source) |
 | `GetScriptInfo` | Get metadata about a loaded script |
 | `Validate` | Validate script syntax without executing |
+| `StreamScriptUpdates` | Real-time streaming of script and tool lifecycle events |
 
 ### ExecutionService
 
@@ -55,7 +56,8 @@ MCP `tools/list` endpoint.
 | `ListTools` | List all registered tools |
 | `GetToolDetails` | Get details of a specific tool |
 | `RegisterTool` | Register a Lua function as a named tool |
-| `UnregisterTool` | Remove a tool registration |
+| `UnregisterTool` | Remove a tool registration (returns tool info) |
+| `UpdateTool` | Update tool metadata without re-registration |
 | `CallTool` | Call a registered tool by name |
 
 ## Go Client Example
@@ -161,14 +163,19 @@ treg := pb.NewToolRegistryServiceClient(conn)
 
 // Register a tool.
 treg.RegisterTool(ctx, &pb.RegisterToolRequest{
+    Name:         "encrypt_file",
+    Description:  "Encrypt a file with AES-256",
+    ScriptName:   "crypto",
+    FunctionName: "encrypt",
+    Enabled:      true,
+    InputSchema:  `{"type":"object","properties":{"path":{"type":"string"},"key":{"type":"string"}}}`,
+})
+
+// Update tool metadata without re-registration.
+newDesc := "Encrypt a file with AES-256-GCM"
+treg.UpdateTool(ctx, &pb.UpdateToolRequest{
     Name:        "encrypt_file",
-    Description: "Encrypt a file with AES-256",
-    ScriptName:  "crypto",
-    Function:    "encrypt",
-    Parameters: map[string]string{
-        "path": "string",
-        "key":  "string",
-    },
+    Description: &newDesc,
 })
 
 // Call it.
@@ -179,7 +186,45 @@ treg.CallTool(ctx, &pb.CallToolRequest{
         "key":  "my-encryption-key",
     },
 })
+
+// Unregister (response includes the removed tool's info).
+res, _ := treg.UnregisterTool(ctx, &pb.UnregisterToolRequest{Name: "encrypt_file"})
+log.Printf("removed tool: %s", res.Tool.Name)
 ```
+
+### Streaming Tool Events
+
+`StreamScriptUpdates` provides real-time notifications for both script and tool
+lifecycle events. Subscribe once and receive events as scripts load/unload and
+tools register/unregister:
+
+```go
+sc := pb.NewScriptServiceClient(conn)
+stream, _ := sc.StreamScriptUpdates(ctx, &emptypb.Empty{})
+
+for {
+    ev, err := stream.Recv()
+    if err == io.EOF {
+        break
+    }
+    if err != nil {
+        log.Fatal(err)
+    }
+    switch ev.EventType {
+    case pb.ScriptUpdateEvent_EVENT_TYPE_LOADED:
+        log.Printf("script loaded: %s", ev.ScriptName)
+    case pb.ScriptUpdateEvent_EVENT_TYPE_UNLOADED:
+        log.Printf("script unloaded: %s", ev.ScriptName)
+    case pb.ScriptUpdateEvent_EVENT_TYPE_TOOL_REGISTERED:
+        log.Printf("tool registered: %s", ev.ScriptName)
+    case pb.ScriptUpdateEvent_EVENT_TYPE_TOOL_UNREGISTERED:
+        log.Printf("tool unregistered: %s", ev.ScriptName)
+    }
+}
+```
+
+Event types: `LOADED`, `UNLOADED`, `RELOADED`, `MODIFIED`, `TOOL_REGISTERED`,
+`TOOL_UNREGISTERED`.
 
 ## Using grpcurl
 

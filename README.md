@@ -31,13 +31,12 @@ Implemented and tested (race-clean):
 | `ToolRegistryService` | ListTools, GetToolDetails, RegisterTool, UnregisterTool, CallTool (named-arg Lua tools; registered tools also surface in MCP `tools/list`) |
 | MCP | `initialize`, `tools/list` (built-in `execute_lua` + registered tools), `tools/call` (by name or inline source, with timeout), `tools/cancel` |
 | Config | MBXC pack/unpack, JSON file persistence, dotted-key get/set |
-| xiaotu | set, get, show, validate, pack, unpack |
+| xiaotu | configure, set, get, show, validate, pack, unpack |
 | Security | mTLS transport, `-gen-cert` CA + server cert generation |
 
 Not yet implemented (defined in proto, return `Unimplemented` or are deferred):
 `StreamScriptUpdates`, `PolicyService`, and all services in
-`proto/lua/` (VM pool, sandbox, debugger, events). `xiaotu configure`
-(interactive) is a stub - use the individual subcommands.
+`proto/lua/` (VM pool, sandbox, debugger, events).
 
 ## Quick start
 

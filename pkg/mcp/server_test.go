@@ -8,7 +8,9 @@ import (
 	"net/http/httptest"
 	"sort"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"shodow/moonbunny/pkg/config"
 )
@@ -305,5 +307,87 @@ func TestToolsCallExecuteLuaSchemaIncludesTimeout(t *testing.T) {
 	props := schema["properties"].(map[string]interface{})
 	if _, ok := props["timeout"]; !ok {
 		t.Fatal("execute_lua schema missing timeout property")
+	}
+}
+
+func TestToolsCancelIntegration(t *testing.T) {
+	srv := newTestServer(t)
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	timer := time.AfterFunc(5*time.Second, func() { t.Fatal("test timed out") })
+	defer timer.Stop()
+
+	body, _ := json.Marshal(Command{
+		Method: "tools/call",
+		Params: map[string]interface{}{"source": `system.execute("sleep 30")`},
+	})
+
+	var callErr error
+	var callOut map[string]interface{}
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		resp, err := http.Post(ts.URL, "application/json", bytes.NewReader(body))
+		if err != nil {
+			callErr = err
+			return
+		}
+		defer resp.Body.Close()
+		callErr = json.NewDecoder(resp.Body).Decode(&callOut)
+	}()
+
+	var execID string
+	deadline := time.After(2 * time.Second)
+	for {
+		srv.activeMu.Lock()
+		for id := range srv.activeExecutions {
+			execID = id
+			break
+		}
+		srv.activeMu.Unlock()
+		if execID != "" {
+			break
+		}
+		select {
+		case <-deadline:
+			t.Fatal("execution never appeared in activeExecutions")
+		default:
+			time.Sleep(10 * time.Millisecond)
+		}
+	}
+
+	cancelBody, _ := json.Marshal(Command{
+		Method: "tools/cancel",
+		Params: map[string]interface{}{"execution_id": execID},
+	})
+	cancelResp, err := http.Post(ts.URL, "application/json", bytes.NewReader(cancelBody))
+	if err != nil {
+		t.Fatalf("cancel http.Post: %v", err)
+	}
+	defer cancelResp.Body.Close()
+
+	var cancelOut map[string]interface{}
+	if err := json.NewDecoder(cancelResp.Body).Decode(&cancelOut); err != nil {
+		t.Fatalf("decode cancel response: %v", err)
+	}
+
+	wg.Wait()
+	if callErr != nil {
+		t.Fatalf("call http.Post: %v", callErr)
+	}
+
+	if callOut["isError"] != true {
+		t.Fatalf("expected isError=true on call after cancel, got %v", callOut)
+	}
+
+	cancelContent := cancelOut["content"].([]interface{})
+	cancelText := cancelContent[0].(map[string]interface{})["text"].(string)
+	if cancelText != "execution cancelled" {
+		t.Fatalf("unexpected cancel message: %q", cancelText)
+	}
+	if cancelOut["isError"] != false {
+		t.Fatalf("expected isError=false on cancel response, got %v", cancelOut)
 	}
 }

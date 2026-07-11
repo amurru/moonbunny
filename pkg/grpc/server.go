@@ -66,6 +66,11 @@ type Server struct {
 
 	activeMu         sync.Mutex
 	activeExecutions map[string]*activeExecution
+
+	// Script update subscribers for StreamScriptUpdates.
+	scriptUpdateMu      sync.RWMutex
+	scriptUpdateSubs    map[string]chan *pb.ScriptUpdateEvent
+	scriptUpdateCounter int64 // atomic subscriber ID generator
 }
 
 // execCounters holds aggregate execution statistics, guarded by execMu.
@@ -136,6 +141,35 @@ func (t *storedTool) toProto() *pb.ToolInfo {
 	}
 }
 
+func (s *Server) addScriptUpdateSubscriber() (string, chan *pb.ScriptUpdateEvent) {
+	id := fmt.Sprintf("sub_%d", atomic.AddInt64(&s.scriptUpdateCounter, 1))
+	ch := make(chan *pb.ScriptUpdateEvent, 64)
+	s.scriptUpdateMu.Lock()
+	s.scriptUpdateSubs[id] = ch
+	s.scriptUpdateMu.Unlock()
+	return id, ch
+}
+
+func (s *Server) removeScriptUpdateSubscriber(id string) {
+	s.scriptUpdateMu.Lock()
+	if ch, ok := s.scriptUpdateSubs[id]; ok {
+		close(ch)
+		delete(s.scriptUpdateSubs, id)
+	}
+	s.scriptUpdateMu.Unlock()
+}
+
+func (s *Server) broadcastScriptUpdate(event *pb.ScriptUpdateEvent) {
+	s.scriptUpdateMu.RLock()
+	defer s.scriptUpdateMu.RUnlock()
+	for _, ch := range s.scriptUpdateSubs {
+		select {
+		case ch <- event:
+		default:
+		}
+	}
+}
+
 // SetLogger attaches a remote UDP logger for lifecycle/execution telemetry.
 // Safe to call with nil to disable remote logging.
 func (s *Server) SetLogger(l *remote.RemoteLogger) {
@@ -175,6 +209,7 @@ func NewServer(cfg *config.Config) (*Server, error) {
 		startedAt:        time.Now(),
 		execCounters:     execCounters{byScript: make(map[string]int64)},
 		activeExecutions: make(map[string]*activeExecution),
+		scriptUpdateSubs: make(map[string]chan *pb.ScriptUpdateEvent),
 	}, nil
 }
 
@@ -325,6 +360,13 @@ func (s *Server) LoadScript(_ context.Context, req *pb.LoadScriptRequest) (*pb.L
 	s.scripts[req.Name] = sc
 	s.mu.Unlock()
 
+	s.broadcastScriptUpdate(&pb.ScriptUpdateEvent{
+		EventType:  pb.ScriptUpdateEvent_EVENT_TYPE_LOADED,
+		ScriptName: req.Name,
+		ScriptInfo: sc.toProto(),
+		Timestamp:  timestamppb.Now(),
+	})
+
 	return &pb.LoadScriptResponse{
 		Script:  sc.toProtoWithTags(req.Metadata),
 		Success: true,
@@ -349,6 +391,11 @@ func (s *Server) UnloadScript(_ context.Context, req *pb.UnloadScriptRequest) (*
 		}
 	}
 	s.mu.Unlock()
+	s.broadcastScriptUpdate(&pb.ScriptUpdateEvent{
+		EventType:  pb.ScriptUpdateEvent_EVENT_TYPE_UNLOADED,
+		ScriptName: req.Name,
+		Timestamp:  timestamppb.Now(),
+	})
 	if !ok {
 		return nil, status.Errorf(codes.NotFound, "script %q not found", req.Name)
 	}
@@ -375,7 +422,32 @@ func (s *Server) ReloadScript(_ context.Context, req *pb.ReloadScriptRequest) (*
 		}, nil
 	}
 	sc.loaded = time.Now()
+	s.broadcastScriptUpdate(&pb.ScriptUpdateEvent{
+		EventType:  pb.ScriptUpdateEvent_EVENT_TYPE_RELOADED,
+		ScriptName: req.Name,
+		ScriptInfo: sc.toProto(),
+		Timestamp:  timestamppb.Now(),
+	})
 	return &pb.ReloadScriptResponse{Script: sc.toProto(), Success: true, Message: "reloaded"}, nil
+}
+
+func (s *Server) StreamScriptUpdates(_ *emptypb.Empty, stream pb.ScriptService_StreamScriptUpdatesServer) error {
+	id, ch := s.addScriptUpdateSubscriber()
+	defer s.removeScriptUpdateSubscriber(id)
+
+	for {
+		select {
+		case event, ok := <-ch:
+			if !ok {
+				return nil
+			}
+			if err := stream.Send(event); err != nil {
+				return err
+			}
+		case <-stream.Context().Done():
+			return stream.Context().Err()
+		}
+	}
 }
 
 func (s *Server) GetScriptInfo(_ context.Context, req *pb.GetScriptInfoRequest) (*pb.GetScriptInfoResponse, error) {
@@ -896,6 +968,13 @@ func (s *Server) reloadAllScripts() {
 	for _, sc := range s.scripts {
 		if _, err := s.engine.Execute(context.Background(), sc.source); err != nil {
 			s.log(remote.LevelWarn, fmt.Sprintf("failed to reload script %s after reset: %v", sc.name, err))
+		} else {
+			s.broadcastScriptUpdate(&pb.ScriptUpdateEvent{
+				EventType:  pb.ScriptUpdateEvent_EVENT_TYPE_RELOADED,
+				ScriptName: sc.name,
+				ScriptInfo: sc.toProto(),
+				Timestamp:  timestamppb.Now(),
+			})
 		}
 	}
 }

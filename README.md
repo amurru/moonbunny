@@ -25,7 +25,7 @@ Implemented and tested (race-clean):
 
 | Area | Implemented |
 |---|---|
-| `ScriptService` | List, Load, Unload, Reload, GetInfo, Validate |
+| `ScriptService` | List, Load, Unload, Reload, GetInfo, Validate, StreamScriptUpdates |
 | `ExecutionService` | Execute, ExecuteBatch, ExecuteStream (real-time), GetExecutionStatus, ListExecutions, CancelExecution, Timeout |
 | `StatusService` | GetHealth, GetVersion, GetStats, GetVMStats, GetExecutionStats |
 | `ToolRegistryService` | ListTools, GetToolDetails, RegisterTool, UnregisterTool, CallTool (named-arg Lua tools; registered tools also surface in MCP `tools/list`) |
@@ -35,8 +35,7 @@ Implemented and tested (race-clean):
 | Security | mTLS transport, `-gen-cert` CA + server cert generation |
 
 Not yet implemented (defined in proto, return `Unimplemented` or are deferred):
-`StreamScriptUpdates`, `PolicyService`, and all services in
-`proto/lua/` (VM pool, sandbox, debugger, events).
+`PolicyService`, and all services in `proto/lua/` (VM pool, sandbox, debugger, events).
 
 ## Quick start
 

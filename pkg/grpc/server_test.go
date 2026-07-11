@@ -313,3 +313,125 @@ func TestExecuteTimeout(t *testing.T) {
 		t.Fatalf("expected timeout error message, got %q", execResp.Result.Error)
 	}
 }
+
+func TestStreamScriptUpdatesLoadEvent(t *testing.T) {
+	ctx, conn := newTestClient(t)
+	svc := pb.NewScriptServiceClient(conn)
+
+	stream, err := svc.StreamScriptUpdates(ctx, &emptypb.Empty{})
+	if err != nil {
+		t.Fatalf("StreamScriptUpdates: %v", err)
+	}
+
+	go func() {
+		_, _ = svc.LoadScript(ctx, &pb.LoadScriptRequest{
+			Name:   "stream-test",
+			Source: `function hello() return "hi" end`,
+		})
+	}()
+
+	event, err := stream.Recv()
+	if err != nil {
+		t.Fatalf("Recv: %v", err)
+	}
+	if event.EventType != pb.ScriptUpdateEvent_EVENT_TYPE_LOADED {
+		t.Errorf("event type = %v, want LOADED", event.EventType)
+	}
+	if event.ScriptName != "stream-test" {
+		t.Errorf("script name = %q, want %q", event.ScriptName, "stream-test")
+	}
+	if event.ScriptInfo == nil {
+		t.Error("ScriptInfo should not be nil for LOADED event")
+	}
+	if event.Timestamp == nil {
+		t.Error("Timestamp should not be nil")
+	}
+}
+
+func TestStreamScriptUpdatesReloadEvent(t *testing.T) {
+	ctx, conn := newTestClient(t)
+	svc := pb.NewScriptServiceClient(conn)
+
+	_, err := svc.LoadScript(ctx, &pb.LoadScriptRequest{
+		Name:   "reload-stream-test",
+		Source: `function v1() return 1 end`,
+	})
+	if err != nil {
+		t.Fatalf("LoadScript: %v", err)
+	}
+
+	streamCtx, streamCancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer streamCancel()
+
+	stream, err := svc.StreamScriptUpdates(streamCtx, &emptypb.Empty{})
+	if err != nil {
+		t.Fatalf("StreamScriptUpdates: %v", err)
+	}
+
+	type reloadResult struct {
+		resp *pb.ReloadScriptResponse
+		err  error
+	}
+	reloadCh := make(chan reloadResult, 1)
+	go func() {
+		reloadCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		resp, err := svc.ReloadScript(reloadCtx, &pb.ReloadScriptRequest{
+			Name: "reload-stream-test",
+		})
+		reloadCh <- reloadResult{resp, err}
+	}()
+
+	result := <-reloadCh
+	if result.err != nil {
+		t.Fatalf("ReloadScript: %v", result.err)
+	}
+	if !result.resp.Success {
+		t.Fatalf("ReloadScript failed: %s", result.resp.Message)
+	}
+
+	event, err := stream.Recv()
+	if err != nil {
+		t.Fatalf("Recv: %v", err)
+	}
+	if event.EventType != pb.ScriptUpdateEvent_EVENT_TYPE_RELOADED {
+		t.Errorf("event type = %v, want RELOADED", event.EventType)
+	}
+	if event.ScriptName != "reload-stream-test" {
+		t.Errorf("script name = %q, want %q", event.ScriptName, "reload-stream-test")
+	}
+}
+
+func TestStreamScriptUpdatesMultiSubscriber(t *testing.T) {
+	ctx, conn := newTestClient(t)
+	svc := pb.NewScriptServiceClient(conn)
+
+	stream1, err := svc.StreamScriptUpdates(ctx, &emptypb.Empty{})
+	if err != nil {
+		t.Fatalf("StreamScriptUpdates stream1: %v", err)
+	}
+	stream2, err := svc.StreamScriptUpdates(ctx, &emptypb.Empty{})
+	if err != nil {
+		t.Fatalf("StreamScriptUpdates stream2: %v", err)
+	}
+
+	go func() {
+		_, _ = svc.LoadScript(ctx, &pb.LoadScriptRequest{
+			Name:   "multi-sub-test",
+			Source: `function multi() return "both" end`,
+		})
+	}()
+
+	for _, stream := range []pb.ScriptService_StreamScriptUpdatesClient{stream1, stream2} {
+		event, err := stream.Recv()
+		if err != nil {
+			t.Fatalf("Recv: %v", err)
+		}
+		if event.EventType != pb.ScriptUpdateEvent_EVENT_TYPE_LOADED {
+			t.Errorf("event type = %v, want LOADED", event.EventType)
+		}
+		if event.ScriptName != "multi-sub-test" {
+			t.Errorf("script name = %q, want %q", event.ScriptName, "multi-sub-test")
+		}
+	}
+}

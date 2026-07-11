@@ -192,6 +192,22 @@ res, _ := treg.UnregisterTool(ctx, &pb.UnregisterToolRequest{Name: "encrypt_file
 log.Printf("removed tool: %s", res.Tool.Name)
 ```
 
+### Input Validation
+
+When a tool has an `input_schema`, `CallTool` validates arguments against the
+JSON Schema before executing the Lua function. The server checks:
+
+- **required** - all listed properties must be present
+- **enum** - values must match one of the allowed options
+- **pattern** - string values must match the regex
+- **minLength / maxLength** - string length constraints
+
+If validation fails, `CallTool` returns `InvalidArgument` without running the
+script. Unknown arguments not listed in the schema are allowed.
+
+Empty or malformed schemas are silently skipped (no validation). This means
+tools registered without an `input_schema` accept any arguments.
+
 ### Streaming Tool Events
 
 `StreamScriptUpdates` provides real-time notifications for both script and tool

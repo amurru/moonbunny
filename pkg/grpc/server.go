@@ -659,6 +659,10 @@ func (s *Server) CallTool(ctx context.Context, req *pb.CallToolRequest) (*pb.Cal
 		return nil, err
 	}
 
+	if verr := validateToolInput(t.inputSchema, req.Arguments); verr != nil {
+		return nil, status.Errorf(codes.InvalidArgument, "invalid arguments: %v", verr)
+	}
+
 	start := time.Now()
 
 	// Dry-run: validate the backing script compiles without executing it.

@@ -424,3 +424,214 @@ func TestUnregisterToolResponseIncludesInfo(t *testing.T) {
 		t.Fatalf("expected description %q, got %q", "a test tool", res.Tool.Description)
 	}
 }
+
+func TestToolInputValidation_MissingRequired(t *testing.T) {
+	ctx, conn := newTestClient(t)
+	sc := pb.NewScriptServiceClient(conn)
+	tc := pb.NewToolRegistryServiceClient(conn)
+
+	if _, err := sc.LoadScript(ctx, &pb.LoadScriptRequest{
+		Name: "v1", Source: `function f(t) return t.path end`,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tc.RegisterTool(ctx, &pb.RegisterToolRequest{
+		Name: "validate_test_missing_required", ScriptName: "v1", FunctionName: "f", Enabled: true,
+		InputSchema: `{"required":["path"]}`,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	_, err := tc.CallTool(ctx, &pb.CallToolRequest{Name: "validate_test_missing_required"})
+	requireCode(t, err, codes.InvalidArgument)
+}
+
+func TestToolInputValidation_InvalidEnum(t *testing.T) {
+	ctx, conn := newTestClient(t)
+	sc := pb.NewScriptServiceClient(conn)
+	tc := pb.NewToolRegistryServiceClient(conn)
+
+	if _, err := sc.LoadScript(ctx, &pb.LoadScriptRequest{
+		Name: "v2", Source: `function f(t) return t.mode end`,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tc.RegisterTool(ctx, &pb.RegisterToolRequest{
+		Name: "validate_test_enum", ScriptName: "v2", FunctionName: "f", Enabled: true,
+		InputSchema: `{"properties":{"mode":{"type":"string","enum":["read","write"]}}}`,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	_, err := tc.CallTool(ctx, &pb.CallToolRequest{
+		Name: "validate_test_enum", Arguments: map[string]string{"mode": "delete"},
+	})
+	requireCode(t, err, codes.InvalidArgument)
+}
+
+func TestToolInputValidation_PatternMismatch(t *testing.T) {
+	ctx, conn := newTestClient(t)
+	sc := pb.NewScriptServiceClient(conn)
+	tc := pb.NewToolRegistryServiceClient(conn)
+
+	if _, err := sc.LoadScript(ctx, &pb.LoadScriptRequest{
+		Name: "v3", Source: `function f(t) return t.name end`,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tc.RegisterTool(ctx, &pb.RegisterToolRequest{
+		Name: "validate_test_pattern", ScriptName: "v3", FunctionName: "f", Enabled: true,
+		InputSchema: `{"properties":{"name":{"type":"string","pattern":"^[a-z]+$"}}}`,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	_, err := tc.CallTool(ctx, &pb.CallToolRequest{
+		Name: "validate_test_pattern", Arguments: map[string]string{"name": "UPPER"},
+	})
+	requireCode(t, err, codes.InvalidArgument)
+}
+
+func TestToolInputValidation_MinMaxLength(t *testing.T) {
+	ctx, conn := newTestClient(t)
+	sc := pb.NewScriptServiceClient(conn)
+	tc := pb.NewToolRegistryServiceClient(conn)
+
+	if _, err := sc.LoadScript(ctx, &pb.LoadScriptRequest{
+		Name: "v4", Source: `function f(t) return t.tag end`,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tc.RegisterTool(ctx, &pb.RegisterToolRequest{
+		Name: "validate_test_minmax", ScriptName: "v4", FunctionName: "f", Enabled: true,
+		InputSchema: `{"properties":{"tag":{"type":"string","minLength":2,"maxLength":5}}}`,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	_, err := tc.CallTool(ctx, &pb.CallToolRequest{
+		Name: "validate_test_minmax", Arguments: map[string]string{"tag": "a"},
+	})
+	requireCode(t, err, codes.InvalidArgument)
+
+	_, err = tc.CallTool(ctx, &pb.CallToolRequest{
+		Name: "validate_test_minmax", Arguments: map[string]string{"tag": "toolong"},
+	})
+	requireCode(t, err, codes.InvalidArgument)
+
+	res, err := tc.CallTool(ctx, &pb.CallToolRequest{
+		Name: "validate_test_minmax", Arguments: map[string]string{"tag": "ok"},
+	})
+	if err != nil {
+		t.Fatalf("expected success for tag=ok, got: %v", err)
+	}
+	if !res.Success {
+		t.Fatalf("expected success=true, got %+v", res)
+	}
+}
+
+func TestToolInputValidation_EmptySchema(t *testing.T) {
+	ctx, conn := newTestClient(t)
+	sc := pb.NewScriptServiceClient(conn)
+	tc := pb.NewToolRegistryServiceClient(conn)
+
+	if _, err := sc.LoadScript(ctx, &pb.LoadScriptRequest{
+		Name: "v5", Source: `function f(t) return "ok" end`,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tc.RegisterTool(ctx, &pb.RegisterToolRequest{
+		Name: "validate_test_empty_schema", ScriptName: "v5", FunctionName: "f", Enabled: true,
+		InputSchema: "",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	res, err := tc.CallTool(ctx, &pb.CallToolRequest{
+		Name: "validate_test_empty_schema", Arguments: map[string]string{"any": "thing"},
+	})
+	if err != nil {
+		t.Fatalf("expected success with empty schema, got: %v", err)
+	}
+	if !res.Success {
+		t.Fatalf("expected success=true, got %+v", res)
+	}
+}
+
+func TestToolInputValidation_InvalidSchemaJSON(t *testing.T) {
+	ctx, conn := newTestClient(t)
+	sc := pb.NewScriptServiceClient(conn)
+	tc := pb.NewToolRegistryServiceClient(conn)
+
+	if _, err := sc.LoadScript(ctx, &pb.LoadScriptRequest{
+		Name: "v6", Source: `function f(t) return "ok" end`,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tc.RegisterTool(ctx, &pb.RegisterToolRequest{
+		Name: "validate_test_bad_json", ScriptName: "v6", FunctionName: "f", Enabled: true,
+		InputSchema: "not-json",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	res, err := tc.CallTool(ctx, &pb.CallToolRequest{
+		Name: "validate_test_bad_json", Arguments: map[string]string{"foo": "bar"},
+	})
+	if err != nil {
+		t.Fatalf("expected success with invalid schema JSON, got: %v", err)
+	}
+	if !res.Success {
+		t.Fatalf("expected success=true, got %+v", res)
+	}
+}
+
+func TestToolInputValidation_ValidArgsPass(t *testing.T) {
+	ctx, conn := newTestClient(t)
+	sc := pb.NewScriptServiceClient(conn)
+	tc := pb.NewToolRegistryServiceClient(conn)
+
+	if _, err := sc.LoadScript(ctx, &pb.LoadScriptRequest{
+		Name: "v7", Source: `function f(t) return t.path .. ":" .. t.mode end`,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	schema := `{"required":["path"],"properties":{"path":{"type":"string"},"mode":{"type":"string","enum":["read","write"],"pattern":"^[a-z]+$"}}}`
+	if _, err := tc.RegisterTool(ctx, &pb.RegisterToolRequest{
+		Name: "validate_test_valid_args", ScriptName: "v7", FunctionName: "f", Enabled: true,
+		InputSchema: schema,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	res, err := tc.CallTool(ctx, &pb.CallToolRequest{
+		Name: "validate_test_valid_args", Arguments: map[string]string{"path": "/tmp", "mode": "read"},
+	})
+	if err != nil {
+		t.Fatalf("expected success, got: %v", err)
+	}
+	if !res.Success {
+		t.Fatalf("expected success=true, got %+v", res)
+	}
+}
+
+func TestToolInputValidation_UnknownArgsAllowed(t *testing.T) {
+	ctx, conn := newTestClient(t)
+	sc := pb.NewScriptServiceClient(conn)
+	tc := pb.NewToolRegistryServiceClient(conn)
+
+	if _, err := sc.LoadScript(ctx, &pb.LoadScriptRequest{
+		Name: "v8", Source: `function f(t) return t.path end`,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tc.RegisterTool(ctx, &pb.RegisterToolRequest{
+		Name: "validate_test_unknown_args", ScriptName: "v8", FunctionName: "f", Enabled: true,
+		InputSchema: `{"required":["path"],"properties":{"path":{"type":"string"}}}`,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	res, err := tc.CallTool(ctx, &pb.CallToolRequest{
+		Name: "validate_test_unknown_args", Arguments: map[string]string{"path": "x", "foo": "bar"},
+	})
+	if err != nil {
+		t.Fatalf("expected success with extra args, got: %v", err)
+	}
+	if !res.Success {
+		t.Fatalf("expected success=true, got %+v", res)
+	}
+}

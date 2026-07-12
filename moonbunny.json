@@ -1,0 +1,28 @@
+{
+  "server": {
+    "name": "maui1",
+    "environment": "staging",
+    "version": "1"
+  },
+  "grpc": {
+    "port": 50051,
+    "host": "0.0.0.0",
+    "timeout_seconds": 520
+  },
+  "mcp": {
+    "port": 50052,
+    "host": "0.0.0.0",
+    "cors_origins": [
+      "*"
+    ]
+  },
+  "lua": {
+    "max_memory_mb": 1024,
+    "timeout_seconds": 520
+  },
+  "auth": {
+    "mtls": {}
+  },
+  "jobs": {},
+  "logging": {}
+}

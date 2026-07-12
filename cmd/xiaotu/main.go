@@ -12,6 +12,42 @@ import (
 	"shodow/moonbunny/pkg/config"
 )
 
+var fieldHelp = map[string]string{
+	"Server name":                           "A human-readable name for this server instance (e.g. 'prod-api-1'). Used for identification in logs and monitoring.",
+	"Environment":                           "Deployment environment. Common values: production, staging, development, testing.",
+	"Version":                               "Application version string (e.g. '1.0.0'). Reported in health/status endpoints.",
+	"Port":                                  "TCP port to listen on. Must be 1-65535 and not conflict with other services.",
+	"Host":                                  "Network interface to bind to. Use '0.0.0.0' for all interfaces, '127.0.0.1' for local-only.",
+	"Max receive message size (bytes, 0=unlimited)": "Maximum gRPC receive message size in bytes. 0 means unlimited. Increase for large Lua scripts.",
+	"Max send message size (bytes, 0=unlimited)":    "Maximum gRPC send message size in bytes. 0 means unlimited. Increase for large execution results.",
+	"Timeout (seconds)":                     "Request timeout in seconds. Applies to gRPC and Lua script execution.",
+	"SSE path":                              "HTTP path for the Server-Sent Events stream (default: /sse). AI agents connect here for real-time updates.",
+	"CORS origins (comma-separated)":        "Allowed CORS origins for the MCP HTTP endpoint. Use '*' for all origins, or comma-separated URLs.",
+	"Script paths (comma-separated)":        "Directories or files to load Lua scripts from. Supports multiple paths separated by commas.",
+	"Max memory (MB)":                       "Maximum memory per Lua VM in megabytes. Prevents runaway scripts from exhausting host memory.",
+	"mTLS enabled":                          "Enable mutual TLS. When enabled, clients must present a valid certificate signed by the configured CA.",
+	"Cert file":                             "Path to the server TLS certificate file (PEM format).",
+	"Key file":                              "Path to the server TLS private key file (PEM format).",
+	"CA cert file":                          "Path to the Certificate Authority file used to verify client certificates (PEM format).",
+	"Client CA paths (comma-separated)":     "Additional CA certificate paths for client verification. Comma-separated list of PEM files.",
+	"Workers":                               "Number of concurrent job processing workers. Set to CPU count for CPU-bound workloads.",
+	"Queue size":                            "Maximum pending jobs in the queue. When full, new jobs are rejected until capacity frees up.",
+	"Persist to disk":                       "Save job state to disk for recovery after restart. Recommended for production.",
+	"Storage path":                          "Directory for persisting job state. Only used when 'Persist to disk' is enabled.",
+	"Remote logging enabled":                "Send log entries to a remote UDP endpoint. Useful for centralized monitoring.",
+	"Remote endpoint":                       "UDP endpoint for remote logging (e.g. 'udp://admin-host:5140'). Format: udp://host:port.",
+	"Log level":                             "Minimum log level to output. Options: debug (verbose), info (default), warn (warnings only), error (errors only).",
+	"Log format":                            "Log output format. 'json' for structured logs (recommended for production), 'text' for human-readable.",
+}
+
+func showHelp(label string) {
+	if h, ok := fieldHelp[label]; ok {
+		fmt.Printf("\n    Help: %s\n\n", h)
+	} else {
+		fmt.Printf("\n    No help available for this field.\n\n")
+	}
+}
+
 func main() {
 	flag.Usage = func() {
 		out := flag.CommandLine.Output()
@@ -92,6 +128,7 @@ func runConfigure() {
 
 	fmt.Println("Moonbunny Configuration Wizard")
 	fmt.Println("Press Enter to keep the current/default value.")
+	fmt.Println("Type ? for help on any field.")
 	fmt.Println()
 
 	// --- Server ---
@@ -201,104 +238,134 @@ func runConfigure() {
 }
 
 func promptString(reader *bufio.Reader, label, current string) string {
-	if current != "" {
-		fmt.Printf("  %s [%s]: ", label, current)
-	} else {
-		fmt.Printf("  %s: ", label)
+	for {
+		if current != "" {
+			fmt.Printf("  %s [%s]: ", label, current)
+		} else {
+			fmt.Printf("  %s: ", label)
+		}
+		line, _ := reader.ReadString('\n')
+		line = strings.TrimRight(line, "\r\n")
+		line = strings.TrimSpace(line)
+		if line == "?" {
+			showHelp(label)
+			continue
+		}
+		if line == "" {
+			return current
+		}
+		return line
 	}
-	line, _ := reader.ReadString('\n')
-	line = strings.TrimRight(line, "\r\n")
-	line = strings.TrimSpace(line)
-	if line == "" {
-		return current
-	}
-	return line
 }
 
 func promptInt(reader *bufio.Reader, label string, current int) int {
-	if current != 0 {
-		fmt.Printf("  %s [%d]: ", label, current)
-	} else {
-		fmt.Printf("  %s: ", label)
+	for {
+		if current != 0 {
+			fmt.Printf("  %s [%d]: ", label, current)
+		} else {
+			fmt.Printf("  %s: ", label)
+		}
+		line, _ := reader.ReadString('\n')
+		line = strings.TrimRight(line, "\r\n")
+		line = strings.TrimSpace(line)
+		if line == "?" {
+			showHelp(label)
+			continue
+		}
+		if line == "" {
+			return current
+		}
+		n, err := strconv.Atoi(line)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "  Invalid number, keeping default (%d)\n", current)
+			return current
+		}
+		return n
 	}
-	line, _ := reader.ReadString('\n')
-	line = strings.TrimRight(line, "\r\n")
-	line = strings.TrimSpace(line)
-	if line == "" {
-		return current
-	}
-	n, err := strconv.Atoi(line)
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "  Invalid number, keeping default (%d)\n", current)
-		return current
-	}
-	return n
 }
 
 func promptInt64(reader *bufio.Reader, label string, current int64) int64 {
-	if current != 0 {
-		fmt.Printf("  %s [%d]: ", label, current)
-	} else {
-		fmt.Printf("  %s: ", label)
+	for {
+		if current != 0 {
+			fmt.Printf("  %s [%d]: ", label, current)
+		} else {
+			fmt.Printf("  %s: ", label)
+		}
+		line, _ := reader.ReadString('\n')
+		line = strings.TrimRight(line, "\r\n")
+		line = strings.TrimSpace(line)
+		if line == "?" {
+			showHelp(label)
+			continue
+		}
+		if line == "" {
+			return current
+		}
+		n, err := strconv.ParseInt(line, 10, 64)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "  Invalid number, keeping default (%d)\n", current)
+			return current
+		}
+		return n
 	}
-	line, _ := reader.ReadString('\n')
-	line = strings.TrimRight(line, "\r\n")
-	line = strings.TrimSpace(line)
-	if line == "" {
-		return current
-	}
-	n, err := strconv.ParseInt(line, 10, 64)
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "  Invalid number, keeping default (%d)\n", current)
-		return current
-	}
-	return n
 }
 
 func promptBool(reader *bufio.Reader, label string, current bool) bool {
-	hint := "y/N"
-	if current {
-		hint = "Y/n"
-	}
-	fmt.Printf("  %s [%s]: ", label, hint)
-	line, _ := reader.ReadString('\n')
-	line = strings.TrimRight(line, "\r\n")
-	line = strings.TrimSpace(line)
-	if line == "" {
-		return current
-	}
-	switch strings.ToLower(line) {
-	case "y", "yes", "true", "1":
-		return true
-	case "n", "no", "false", "0":
-		return false
-	default:
-		_, _ = fmt.Fprintf(os.Stderr, "  Invalid boolean, keeping default (%v)\n", current)
-		return current
+	for {
+		hint := "y/N"
+		if current {
+			hint = "Y/n"
+		}
+		fmt.Printf("  %s [%s]: ", label, hint)
+		line, _ := reader.ReadString('\n')
+		line = strings.TrimRight(line, "\r\n")
+		line = strings.TrimSpace(line)
+		if line == "?" {
+			showHelp(label)
+			continue
+		}
+		if line == "" {
+			return current
+		}
+		switch strings.ToLower(line) {
+		case "y", "yes", "true", "1":
+			return true
+		case "n", "no", "false", "0":
+			return false
+		default:
+			_, _ = fmt.Fprintf(os.Stderr, "  Invalid boolean, keeping default (%v)\n", current)
+			return current
+		}
 	}
 }
 
 func promptStringSlice(reader *bufio.Reader, label string, current []string) []string {
-	defaultStr := strings.Join(current, ", ")
-	if defaultStr != "" {
-		fmt.Printf("  %s [%s]: ", label, defaultStr)
-	} else {
-		fmt.Printf("  %s: ", label)
-	}
-	line, _ := reader.ReadString('\n')
-	line = strings.TrimRight(line, "\r\n")
-	line = strings.TrimSpace(line)
-	if line == "" {
-		return current
-	}
-	parts := strings.Split(line, ",")
-	out := make([]string, 0, len(parts))
-	for _, p := range parts {
-		if t := strings.TrimSpace(p); t != "" {
-			out = append(out, t)
+	for {
+		defaultStr := strings.Join(current, ", ")
+		if defaultStr != "" {
+			fmt.Printf("  %s [%s]: ", label, defaultStr)
+		} else {
+			fmt.Printf("  %s: ", label)
 		}
+		line, _ := reader.ReadString('\n')
+		line = strings.TrimRight(line, "\r\n")
+		line = strings.TrimSpace(line)
+		if line == "?" {
+			showHelp(label)
+			continue
+		}
+		if line == "" {
+			return current
+		}
+		parts := strings.Split(line, ",")
+		out := make([]string, 0, len(parts))
+		for _, p := range parts {
+			if t := strings.TrimSpace(p); t != "" {
+				out = append(out, t)
+			}
+		}
+		return out
 	}
-	return out
 }
 
 func runSet(key, value string) {

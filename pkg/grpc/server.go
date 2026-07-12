@@ -97,13 +97,13 @@ type executionRecord struct {
 }
 
 type activeExecution struct {
-	id            string
-	scriptName    string
-	functionName  string
-	startedAt     time.Time
-	cancel        context.CancelFunc
-	done          chan struct{}
-	result        *pb.ExecutionResult
+	id           string
+	scriptName   string
+	functionName string
+	startedAt    time.Time
+	cancel       context.CancelFunc
+	done         chan struct{}
+	result       *pb.ExecutionResult
 }
 
 // storedScript is the registry entry for a loaded script.
@@ -231,7 +231,11 @@ func (s *Server) Start() error {
 
 	fmt.Printf("gRPC server listening on %s\n", addr)
 	s.log(remote.LevelInfo, fmt.Sprintf("gRPC server listening on %s", addr))
-	go s.srv.Serve(ln)
+	go func() {
+		if err := s.srv.Serve(ln); err != nil {
+			s.log(remote.LevelError, fmt.Sprintf("gRPC server error: %v", err))
+		}
+	}()
 	return nil
 }
 
@@ -764,12 +768,12 @@ func (s *Server) Execute(_ context.Context, req *pb.ExecuteRequest) (*pb.Execute
 		ctx, cancel = context.WithTimeout(context.Background(), req.Options.Timeout.AsDuration())
 	}
 	ae := &activeExecution{
-		id:          execID,
-		scriptName:  req.ScriptName,
+		id:           execID,
+		scriptName:   req.ScriptName,
 		functionName: req.FunctionName,
-		startedAt:   time.Now(),
-		cancel:      cancel,
-		done:        make(chan struct{}),
+		startedAt:    time.Now(),
+		cancel:       cancel,
+		done:         make(chan struct{}),
 	}
 
 	s.activeMu.Lock()

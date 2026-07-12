@@ -168,7 +168,7 @@ func ReadEmbeddedConfig(binaryPath string) (*Config, error) {
 	if err != nil {
 		return nil, fmt.Errorf("failed to open binary: %w", err)
 	}
-	defer file.Close()
+	defer func() { _ = file.Close() }()
 
 	info, err := file.Stat()
 	if err != nil {
@@ -204,7 +204,7 @@ func WriteEmbeddedConfig(binaryPath string, cfg *Config) error {
 	if err != nil {
 		return fmt.Errorf("failed to open binary for writing: %w", err)
 	}
-	defer file.Close()
+	defer func() { _ = file.Close() }()
 
 	_, err = file.Write(packed)
 	if err != nil {

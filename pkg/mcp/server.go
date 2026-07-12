@@ -25,9 +25,9 @@ type ToolRegistry interface {
 }
 
 type activeExecution struct {
-	id    string
+	id     string
 	cancel context.CancelFunc
-	done  chan struct{}
+	done   chan struct{}
 }
 
 // Server is the MCP (Model Context Protocol) HTTP/SSE server. It exposes the
@@ -38,7 +38,6 @@ type Server struct {
 	registry         ToolRegistry
 	server           *http.Server
 	commands         chan string
-	mu               sync.RWMutex
 	activeExecutions map[string]*activeExecution
 	activeMu         sync.Mutex
 }
@@ -85,7 +84,11 @@ func (s *Server) Start() error {
 
 	fmt.Printf("MCP server listening on %s\n", addr)
 
-	go s.server.ListenAndServe()
+	go func() {
+		if err := s.server.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+			fmt.Printf("MCP server error: %v\n", err)
+		}
+	}()
 
 	return nil
 }
@@ -115,20 +118,15 @@ func (s *Server) handleSSE(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	fmt.Fprintf(w, "event: connected\n")
+	_, _ = fmt.Fprintf(w, "event: connected\n")
 	flusher.Flush()
-
-	id := r.URL.Query().Get("id")
-	if id == "" {
-		id = "default"
-	}
 
 	for {
 		select {
 		case cmd := <-s.commands:
 			data, _ := json.Marshal(cmd)
-			fmt.Fprintf(w, "event: message\n")
-			fmt.Fprintf(w, "data: %s\n", data)
+			_, _ = fmt.Fprintf(w, "event: message\n")
+			_, _ = fmt.Fprintf(w, "data: %s\n", data)
 			flusher.Flush()
 		case <-r.Context().Done():
 			return
@@ -154,7 +152,7 @@ func (s *Server) handleRPC(w http.ResponseWriter, r *http.Request) {
 	data, _ := json.Marshal(response)
 
 	w.WriteHeader(http.StatusOK)
-	w.Write(data)
+	_, _ = w.Write(data)
 }
 
 func (s *Server) handleCommand(cmd *Command) map[string]interface{} {
@@ -190,22 +188,22 @@ func (s *Server) handleCommand(cmd *Command) map[string]interface{} {
 func (s *Server) listTools() []interface{} {
 	tools := []interface{}{
 		map[string]interface{}{
-		"name":        "execute_lua",
-		"description": "Execute Lua source code on the embedded VM and return captured output.",
-		"inputSchema": map[string]interface{}{
-			"type": "object",
-			"properties": map[string]interface{}{
-				"source": map[string]interface{}{
-					"type":        "string",
-					"description": "Lua source code to execute.",
+			"name":        "execute_lua",
+			"description": "Execute Lua source code on the embedded VM and return captured output.",
+			"inputSchema": map[string]interface{}{
+				"type": "object",
+				"properties": map[string]interface{}{
+					"source": map[string]interface{}{
+						"type":        "string",
+						"description": "Lua source code to execute.",
+					},
+					"timeout": map[string]interface{}{
+						"type":        "number",
+						"description": "Optional execution timeout in seconds. Script is killed if it exceeds this limit.",
+					},
 				},
-				"timeout": map[string]interface{}{
-					"type":        "number",
-					"description": "Optional execution timeout in seconds. Script is killed if it exceeds this limit.",
-				},
+				"required": []string{"source"},
 			},
-			"required": []string{"source"},
-		},
 		},
 	}
 

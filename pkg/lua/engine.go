@@ -9,7 +9,7 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/yuin/gopher-lua"
+	lua "github.com/yuin/gopher-lua"
 )
 
 // Engine wraps a single gopher-lua LState.
@@ -252,7 +252,7 @@ func getenv(L *lua.LState) int {
 func setenv(L *lua.LState) int {
 	varName := L.CheckString(1)
 	value := L.CheckString(2)
-	os.Setenv(varName, value)
+	_ = os.Setenv(varName, value)
 	L.Push(lua.LTrue)
 	return 1
 }

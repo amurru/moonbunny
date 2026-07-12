@@ -77,7 +77,7 @@ func TestMTLSHandshake(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewClient: %v", err)
 	}
-	t.Cleanup(func() { conn.Close() })
+	t.Cleanup(func() { _ = conn.Close() })
 
 	h, err := pb.NewStatusServiceClient(conn).GetHealth(context.Background(), &pb.HealthRequest{})
 	if err != nil {
@@ -96,7 +96,7 @@ func TestMTLSHandshake(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer conn2.Close()
+	defer func() { _ = conn2.Close() }()
 	if _, err := pb.NewStatusServiceClient(conn2).GetHealth(context.Background(), &pb.HealthRequest{}); err == nil {
 		t.Fatal("expected mTLS to reject a client with no certificate")
 	}

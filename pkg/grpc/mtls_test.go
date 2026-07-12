@@ -27,7 +27,7 @@ func TestTransportCredentialsWithGeneratedCerts(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewServer: %v", err)
 	}
-	defer s.Stop()
+	defer func() { _ = s.Stop() }()
 
 	creds, err := s.transportCredentials()
 	if err != nil {
@@ -40,7 +40,7 @@ func TestTransportCredentialsWithGeneratedCerts(t *testing.T) {
 	// mTLS disabled -> nil credentials, no error.
 	cfg.Auth.MTLS.Enabled = false
 	s2, _ := NewServer(cfg)
-	defer s2.Stop()
+	defer func() { _ = s2.Stop() }()
 	if c, err := s2.transportCredentials(); err != nil || c != nil {
 		t.Fatalf("expected nil creds when disabled, got %v (err %v)", c, err)
 	}

@@ -23,8 +23,8 @@ func TestCollectorRoundTrip(t *testing.T) {
 		t.Fatalf("listen tcp: %v", err)
 	}
 	httpBase := "http://" + ln.Addr().String()
-	go http.Serve(ln, c.handler())
-	t.Cleanup(func() { ln.Close() })
+	go func() { _ = http.Serve(ln, c.handler()) }()
+	t.Cleanup(func() { _ = ln.Close() })
 
 	// Send one JSON datagram.
 	payload, _ := json.Marshal(map[string]any{"message": "hello", "level": "info"})
@@ -35,7 +35,7 @@ func TestCollectorRoundTrip(t *testing.T) {
 	if _, err := conn.Write(payload); err != nil {
 		t.Fatalf("write udp: %v", err)
 	}
-	conn.Close()
+	_ = conn.Close()
 
 	var got []map[string]any
 	if err := wait(time.Second*2, time.Millisecond*50, func() error {
@@ -43,7 +43,7 @@ func TestCollectorRoundTrip(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		defer resp.Body.Close()
+		defer func() { _ = resp.Body.Close() }()
 		return json.NewDecoder(resp.Body).Decode(&got)
 	}); err != nil {
 		t.Fatalf("get entries: %v", err)
@@ -62,8 +62,8 @@ func TestCollectorRoundTrip(t *testing.T) {
 		t.Fatalf("get after delete: %v", err)
 	}
 	var after []map[string]any
-	json.NewDecoder(resp.Body).Decode(&after)
-	resp.Body.Close()
+	_ = json.NewDecoder(resp.Body).Decode(&after)
+	_ = resp.Body.Close()
 	if len(after) != 0 {
 		t.Fatalf("expected cleared, got %+v", after)
 	}

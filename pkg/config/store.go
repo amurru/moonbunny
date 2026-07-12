@@ -102,7 +102,7 @@ func getPath(v reflect.Value, parts []string) (string, error) {
 		if i == len(parts)-1 {
 			return scalarString(field), nil
 		}
-		if field.Kind() == reflect.Ptr {
+		if field.Kind() == reflect.Pointer {
 			if field.IsNil() {
 				return "", nil
 			}
@@ -139,7 +139,7 @@ func findField(v reflect.Value, name string) (reflect.Value, bool) {
 // derefOrAlloc dereferences a pointer field, allocating a zero value if nil.
 // Non-pointers are returned unchanged.
 func derefOrAlloc(field reflect.Value) reflect.Value {
-	if field.Kind() == reflect.Ptr {
+	if field.Kind() == reflect.Pointer {
 		if field.IsNil() {
 			field.Set(reflect.New(field.Type().Elem()))
 		}
@@ -179,7 +179,7 @@ func setScalar(field reflect.Value, value string) error {
 }
 
 func scalarString(field reflect.Value) string {
-	if field.Kind() == reflect.Ptr {
+	if field.Kind() == reflect.Pointer {
 		if field.IsNil() {
 			return ""
 		}

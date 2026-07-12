@@ -15,21 +15,21 @@ import (
 func main() {
 	flag.Usage = func() {
 		out := flag.CommandLine.Output()
-		fmt.Fprintf(out, "Usage: xiaotu [command] [args]\n\n")
-		fmt.Fprintf(out, "Commands:\n")
-		fmt.Fprintf(out, "  configure        Interactive configuration setup\n")
-		fmt.Fprintf(out, "  set <key> <val>  Set a configuration value (dotted key, e.g. grpc.port)\n")
-		fmt.Fprintf(out, "  get <key>        Get a configuration value\n")
-		fmt.Fprintf(out, "  show             Show current configuration as JSON\n")
-		fmt.Fprintf(out, "  validate         Validate configuration\n")
-		fmt.Fprintf(out, "  pack <binary>    Pack configuration into a moonbunny binary\n")
-		fmt.Fprintf(out, "  unpack <binary>  Extract configuration from a moonbunny binary\n\n")
-		fmt.Fprintf(out, "The config file is %s (override with MOONBUNNY_CONFIG).\n\n", config.DefaultConfigPath)
-		fmt.Fprintf(out, "Examples:\n")
-		fmt.Fprintf(out, "  xiaotu set grpc.port 50051\n")
-		fmt.Fprintf(out, "  xiaotu set logging.remote_endpoint udp://localhost:5140\n")
-		fmt.Fprintf(out, "  xiaotu set logging.remote_enabled true\n")
-		fmt.Fprintf(out, "  xiaotu pack ./bin/moonbunny\n")
+		_, _ = fmt.Fprintf(out, "Usage: xiaotu [command] [args]\n\n")
+		_, _ = fmt.Fprintf(out, "Commands:\n")
+		_, _ = fmt.Fprintf(out, "  configure        Interactive configuration setup\n")
+		_, _ = fmt.Fprintf(out, "  set <key> <val>  Set a configuration value (dotted key, e.g. grpc.port)\n")
+		_, _ = fmt.Fprintf(out, "  get <key>        Get a configuration value\n")
+		_, _ = fmt.Fprintf(out, "  show             Show current configuration as JSON\n")
+		_, _ = fmt.Fprintf(out, "  validate         Validate configuration\n")
+		_, _ = fmt.Fprintf(out, "  pack <binary>    Pack configuration into a moonbunny binary\n")
+		_, _ = fmt.Fprintf(out, "  unpack <binary>  Extract configuration from a moonbunny binary\n\n")
+		_, _ = fmt.Fprintf(out, "The config file is %s (override with MOONBUNNY_CONFIG).\n\n", config.DefaultConfigPath)
+		_, _ = fmt.Fprintf(out, "Examples:\n")
+		_, _ = fmt.Fprintf(out, "  xiaotu set grpc.port 50051\n")
+		_, _ = fmt.Fprintf(out, "  xiaotu set logging.remote_endpoint udp://localhost:5140\n")
+		_, _ = fmt.Fprintf(out, "  xiaotu set logging.remote_enabled true\n")
+		_, _ = fmt.Fprintf(out, "  xiaotu pack ./bin/moonbunny\n")
 	}
 
 	if len(os.Args) < 2 {
@@ -71,14 +71,14 @@ func main() {
 	case "-h", "--help", "help":
 		flag.Usage()
 	default:
-		fmt.Fprintf(os.Stderr, "Unknown command: %s\n\n", os.Args[1])
+		_, _ = fmt.Fprintf(os.Stderr, "Unknown command: %s\n\n", os.Args[1])
 		flag.Usage()
 		os.Exit(1)
 	}
 }
 
 func fail(format string, a ...any) {
-	fmt.Fprintf(os.Stderr, format+"\n", a...)
+	_, _ = fmt.Fprintf(os.Stderr, format+"\n", a...)
 	os.Exit(1)
 }
 
@@ -273,7 +273,7 @@ func promptBool(reader *bufio.Reader, label string, current bool) bool {
 	case "n", "no", "false", "0":
 		return false
 	default:
-		fmt.Fprintf(os.Stderr, "  Invalid boolean, keeping default (%v)\n", current)
+		_, _ = fmt.Fprintf(os.Stderr, "  Invalid boolean, keeping default (%v)\n", current)
 		return current
 	}
 }

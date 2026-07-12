@@ -85,7 +85,7 @@ func (l *RemoteLogger) Start() {
 func (l *RemoteLogger) Stop() {
 	close(l.stopChan)
 	l.wg.Wait()
-	l.conn.Close()
+	_ = l.conn.Close()
 }
 
 func (l *RemoteLogger) Log(level LogLevel, msg string, fields map[string]interface{}) {
@@ -146,5 +146,5 @@ func (l *RemoteLogger) send(entry *LogEntry) {
 		return
 	}
 
-	l.conn.Write(data)
+	_, _ = l.conn.Write(data)
 }

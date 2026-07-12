@@ -49,7 +49,7 @@ func newTestClient(t *testing.T) (context.Context, *grpc.ClientConn) {
 	if err != nil {
 		t.Fatalf("NewClient: %v", err)
 	}
-	t.Cleanup(func() { conn.Close() })
+	t.Cleanup(func() { _ = conn.Close() })
 
 	return context.Background(), conn
 }

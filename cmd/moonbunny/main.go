@@ -99,7 +99,11 @@ func startServers(cfg *config.Config) error {
 	if err := grpcSrv.Start(); err != nil {
 		return fmt.Errorf("start grpc server: %w", err)
 	}
-	defer grpcSrv.Stop()
+	defer func() {
+		if err := grpcSrv.Stop(); err != nil {
+			log.Printf("Error stopping gRPC server: %v", err)
+		}
+	}()
 
 	mcpSrv, err := mcp.NewServer(cfg, grpcSrv)
 	if err != nil {
@@ -108,7 +112,11 @@ func startServers(cfg *config.Config) error {
 	if err := mcpSrv.Start(); err != nil {
 		return fmt.Errorf("start mcp server: %w", err)
 	}
-	defer mcpSrv.Stop()
+	defer func() {
+		if err := mcpSrv.Stop(); err != nil {
+			log.Printf("Error stopping MCP server: %v", err)
+		}
+	}()
 
 	sigChan := make(chan os.Signal, 1)
 	signal.Notify(sigChan, syscall.SIGINT, syscall.SIGTERM)

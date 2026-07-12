@@ -57,7 +57,7 @@ func (c *Collector) handler() http.Handler {
 }
 
 func (c *Collector) serveConn(conn *net.UDPConn) error {
-	defer conn.Close()
+	defer func() { _ = conn.Close() }()
 	buf := make([]byte, 65535)
 	for {
 		n, err := conn.Read(buf)

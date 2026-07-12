@@ -58,7 +58,7 @@ MCP `tools/list` endpoint.
 | `RegisterTool` | Register a Lua function as a named tool |
 | `UnregisterTool` | Remove a tool registration (returns tool info) |
 | `UpdateTool` | Update tool metadata without re-registration |
-| `CallTool` | Call a registered tool by name |
+| `CallTool` | Call a registered tool by name (validates arguments against input schema) |
 
 ## Go Client Example
 

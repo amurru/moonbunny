@@ -354,6 +354,10 @@ service StatusService {
   // Get server version and build info
   rpc GetVersion(google.protobuf.Empty) returns (VersionResponse) {
   }
+
+  // List connected clients
+  rpc ListClients(ListClientsRequest) returns (ListClientsResponse) {
+  }
 }
 
 message HealthRequest {
@@ -461,6 +465,30 @@ message VersionResponse {
   string build_date = 3;
   string go_version = 4;
   repeated string dependencies = 5;
+}
+
+// ============================================================================
+// Client Management
+// ============================================================================
+
+message ClientInfo {
+  string id = 1;                    // Unique client identifier (e.g., peer address or custom ID)
+  string address = 2;               // Network address (IP:port)
+  string user_agent = 3;            // Client user agent or description
+  google.protobuf.Timestamp connected_at = 4;  // When the client connected
+  google.protobuf.Timestamp last_active = 5;    // Last activity timestamp
+  bool is_connected = 6;            // Current connection status
+  map<string, string> metadata = 7; // Additional client metadata
+}
+
+message ListClientsRequest {
+  bool connected_only = 1;          // Only return currently connected clients
+  string filter = 2;                // Filter by address or user_agent
+}
+
+message ListClientsResponse {
+  repeated ClientInfo clients = 1;
+  int32 total_count = 2;
 }
 
 // ============================================================================

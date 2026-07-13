@@ -8,7 +8,6 @@ package proto
 
 import (
 	context "context"
-
 	grpc "google.golang.org/grpc"
 	codes "google.golang.org/grpc/codes"
 	status "google.golang.org/grpc/status"
@@ -684,6 +683,8 @@ type StatusServiceClient interface {
 	GetExecutionStats(ctx context.Context, in *ExecutionStatsRequest, opts ...grpc.CallOption) (*ExecutionStatsResponse, error)
 	// Get server version and build info
 	GetVersion(ctx context.Context, in *emptypb.Empty, opts ...grpc.CallOption) (*VersionResponse, error)
+	// List connected clients
+	ListClients(ctx context.Context, in *ListClientsRequest, opts ...grpc.CallOption) (*ListClientsResponse, error)
 }
 
 type statusServiceClient struct {
@@ -739,6 +740,15 @@ func (c *statusServiceClient) GetVersion(ctx context.Context, in *emptypb.Empty,
 	return out, nil
 }
 
+func (c *statusServiceClient) ListClients(ctx context.Context, in *ListClientsRequest, opts ...grpc.CallOption) (*ListClientsResponse, error) {
+	out := new(ListClientsResponse)
+	err := c.cc.Invoke(ctx, "/moonbunny.v1.StatusService/ListClients", in, out, opts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // StatusServiceServer is the server API for StatusService service.
 // All implementations must embed UnimplementedStatusServiceServer
 // for forward compatibility
@@ -753,6 +763,8 @@ type StatusServiceServer interface {
 	GetExecutionStats(context.Context, *ExecutionStatsRequest) (*ExecutionStatsResponse, error)
 	// Get server version and build info
 	GetVersion(context.Context, *emptypb.Empty) (*VersionResponse, error)
+	// List connected clients
+	ListClients(context.Context, *ListClientsRequest) (*ListClientsResponse, error)
 	mustEmbedUnimplementedStatusServiceServer()
 }
 
@@ -774,6 +786,9 @@ func (UnimplementedStatusServiceServer) GetExecutionStats(context.Context, *Exec
 }
 func (UnimplementedStatusServiceServer) GetVersion(context.Context, *emptypb.Empty) (*VersionResponse, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method GetVersion not implemented")
+}
+func (UnimplementedStatusServiceServer) ListClients(context.Context, *ListClientsRequest) (*ListClientsResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method ListClients not implemented")
 }
 func (UnimplementedStatusServiceServer) mustEmbedUnimplementedStatusServiceServer() {}
 
@@ -878,6 +893,24 @@ func _StatusService_GetVersion_Handler(srv interface{}, ctx context.Context, dec
 	return interceptor(ctx, in, info, handler)
 }
 
+func _StatusService_ListClients_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ListClientsRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(StatusServiceServer).ListClients(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: "/moonbunny.v1.StatusService/ListClients",
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(StatusServiceServer).ListClients(ctx, req.(*ListClientsRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 // StatusService_ServiceDesc is the grpc.ServiceDesc for StatusService service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -904,6 +937,10 @@ var StatusService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "GetVersion",
 			Handler:    _StatusService_GetVersion_Handler,
+		},
+		{
+			MethodName: "ListClients",
+			Handler:    _StatusService_ListClients_Handler,
 		},
 	},
 	Streams:  []grpc.StreamDesc{},

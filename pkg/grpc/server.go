@@ -47,9 +47,10 @@ type Server struct {
 	pb.UnimplementedStatusServiceServer
 	pb.UnimplementedToolRegistryServiceServer
 
-	cfg    *config.Config
-	engine *lua.Engine
-	logger *remote.RemoteLogger
+	cfg           *config.Config
+	engine        *lua.Engine
+	logger        *remote.RemoteLogger
+	clientTracker *ClientTracker
 
 	ln      net.Listener
 	srv     *grpc.Server
@@ -67,10 +68,9 @@ type Server struct {
 	activeMu         sync.Mutex
 	activeExecutions map[string]*activeExecution
 
-	// Script update subscribers for StreamScriptUpdates.
 	scriptUpdateMu      sync.RWMutex
 	scriptUpdateSubs    map[string]chan *pb.ScriptUpdateEvent
-	scriptUpdateCounter int64 // atomic subscriber ID generator
+	scriptUpdateCounter int64
 }
 
 // execCounters holds aggregate execution statistics, guarded by execMu.
@@ -204,6 +204,7 @@ func NewServer(cfg *config.Config) (*Server, error) {
 	return &Server{
 		cfg:              cfg,
 		engine:           engine,
+		clientTracker:    NewClientTracker(),
 		scripts:          make(map[string]*storedScript),
 		tools:            make(map[string]*storedTool),
 		startedAt:        time.Now(),
@@ -244,7 +245,7 @@ func (s *Server) Start() error {
 // uses this internally; tests use it to serve over an in-memory listener so the
 // interceptor is exercised identically to production.
 func (s *Server) NewGRPCServer() (*grpc.Server, error) {
-	opts := []grpc.ServerOption{grpc.UnaryInterceptor(s.countRequest)}
+	opts := []grpc.ServerOption{grpc.UnaryInterceptor(s.trackAndCountRequest)}
 	if creds, err := s.transportCredentials(); err != nil {
 		return nil, err
 	} else if creds != nil {
@@ -258,9 +259,10 @@ func (s *Server) NewGRPCServer() (*grpc.Server, error) {
 	return g, nil
 }
 
-// countRequest is a unary interceptor that tallies every RPC for stats.
-func (s *Server) countRequest(ctx context.Context, req interface{}, _ *grpc.UnaryServerInfo, handler grpc.UnaryHandler) (interface{}, error) {
+// trackAndCountRequest is a unary interceptor that tallies every RPC for stats and tracks client activity.
+func (s *Server) trackAndCountRequest(ctx context.Context, req interface{}, _ *grpc.UnaryServerInfo, handler grpc.UnaryHandler) (interface{}, error) {
 	atomic.AddInt64(&s.requests, 1)
+	s.clientTracker.TrackClient(ctx, "", "")
 	return handler(ctx, req)
 }
 
@@ -1164,6 +1166,26 @@ func (s *Server) GetVersion(_ context.Context, _ *emptypb.Empty) (*pb.VersionRes
 	return &pb.VersionResponse{
 		Version:   serverVersion,
 		GoVersion: runtime.Version(),
+	}, nil
+}
+
+func (s *Server) ListClients(_ context.Context, req *pb.ListClientsRequest) (*pb.ListClientsResponse, error) {
+	clients := s.clientTracker.ListClients(req.ConnectedOnly, req.Filter)
+	pbClients := make([]*pb.ClientInfo, len(clients))
+	for i, c := range clients {
+		pbClients[i] = &pb.ClientInfo{
+			Id:          c.ID,
+			Address:     c.Address,
+			UserAgent:   c.UserAgent,
+			ConnectedAt: timestamppb.New(c.ConnectedAt),
+			LastActive:  timestamppb.New(c.LastActive),
+			IsConnected: c.IsConnected,
+			Metadata:    c.Metadata,
+		}
+	}
+	return &pb.ListClientsResponse{
+		Clients:    pbClients,
+		TotalCount: int32(len(pbClients)),
 	}, nil
 }
 

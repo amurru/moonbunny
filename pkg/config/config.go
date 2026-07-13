@@ -231,11 +231,11 @@ func Validate(cfg *Config) error {
 		return fmt.Errorf("invalid max_send_msg_size: %d", cfg.GRPC.MaxSendMsgSize)
 	}
 
-	if cfg.Lua != nil && cfg.Lua.MaxMemory <= 0 {
+	if cfg.Lua != nil && cfg.Lua.MaxMemory < 0 {
 		return fmt.Errorf("invalid max_memory_mb: %d", cfg.Lua.MaxMemory)
 	}
 
-	if cfg.Lua != nil && cfg.Lua.Timeout <= 0 {
+	if cfg.Lua != nil && cfg.Lua.Timeout < 0 {
 		return fmt.Errorf("invalid timeout_seconds: %d", cfg.Lua.Timeout)
 	}
 

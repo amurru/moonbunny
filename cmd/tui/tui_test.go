@@ -344,6 +344,41 @@ func TestExecZoneTransitions(t *testing.T) {
 	}
 }
 
+func TestExecAutoFollow(t *testing.T) {
+	m := newExecModel(nil, nil)
+	m.zone = zoneOutput
+	m.viewport.Width = 40
+	m.viewport.Height = 4
+	m.viewport.SetContent("a\nb\nc\nd\ne\nf\ng\nh") // 8 lines, viewport 4 -> scrollable
+
+	// A run starts: follow must be true. Set up valid inline source first.
+	m.mode = execInline
+	m.srcArea.SetValue(`print("hi")`)
+	m.follow = false
+	m2, _ := m.startRun()
+	if !m2.follow {
+		t.Fatalf("startRun should set follow=true")
+	}
+
+	// Scrolling up pauses follow. First scroll down to create offset.
+	m3, _ := m2.scrollOutput(keyMsg("j"))
+	if m3.viewport.YOffset == 0 {
+		t.Fatalf("scrolling down should create YOffset")
+	}
+	// Now scroll up - should pause follow.
+	m3.follow = true
+	m4, _ := m3.scrollOutput(keyMsg("k"))
+	if m4.follow {
+		t.Fatalf("scrolling up should set follow=false")
+	}
+
+	// F re-enables follow.
+	m5, _ := m4.scrollOutput(keyMsg("F"))
+	if !m5.follow {
+		t.Fatalf("F should set follow=true")
+	}
+}
+
 // keyMsg builds a tea.KeyMsg for the given key string.
 func keyMsg(s string) tea.KeyMsg {
 	switch s {

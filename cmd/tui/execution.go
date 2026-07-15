@@ -313,6 +313,7 @@ func (m execModel) Update(msg tea.Msg) (execModel, tea.Cmd) {
 			return m, nil
 		}
 		m.running = true
+		m.follow = true
 		m.runningLabel = msg.label
 		m.runningID = ""
 		m.stream = msg.stream
@@ -485,6 +486,7 @@ func (m execModel) startRun() (execModel, tea.Cmd) {
 	}
 	m.err = ""
 	m.out.Reset()
+	m.follow = true
 	m.final = nil
 	m.status = "starting..."
 	return m, m.runCmd(req, label, useStream)
@@ -853,6 +855,33 @@ func (m execModel) handleHistoryKey(msg tea.KeyMsg) (execModel, tea.Cmd) {
 	return m, nil
 }
 
+// scrollOutput handles vim + arrow scrolling of the output viewport. Any
+// upward movement pauses auto-follow; F and G re-pin to the tail.
+func (m execModel) scrollOutput(msg tea.KeyMsg) (execModel, tea.Cmd) {
+	prevY := m.viewport.YOffset
+	switch msg.String() {
+	case "up", "k":
+		m.viewport.LineUp(1)
+	case "down", "j":
+		m.viewport.LineDown(1)
+	case "pgup", "ctrl+u":
+		m.viewport.HalfViewUp()
+	case "pgdown", "ctrl+d":
+		m.viewport.HalfViewDown()
+	case "g":
+		m.viewport.GotoTop()
+	case "G", "F":
+		m.viewport.GotoBottom()
+		m.follow = true
+	default:
+		return m, nil // not a scroll key; ignore
+	}
+	if m.viewport.YOffset < prevY {
+		m.follow = false
+	}
+	return m, nil
+}
+
 // handleOutputKey routes zone-switch keys and (in Task 3) scroll keys.
 func (m execModel) handleOutputKey(msg tea.KeyMsg) (execModel, tea.Cmd) {
 	switch msg.String() {
@@ -877,5 +906,5 @@ func (m execModel) handleOutputKey(msg tea.KeyMsg) (execModel, tea.Cmd) {
 		m.zone = zoneHistory
 		return m, nil
 	}
-	return m, nil // scroll keys wired in Task 3
+	return m.scrollOutput(msg)
 }

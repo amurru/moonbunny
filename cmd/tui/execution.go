@@ -89,7 +89,7 @@ type execModel struct {
 	// execModel (Update uses value receivers throughout) does not trip
 	// strings.Builder's copy check, which panicked on the second chunk.
 	out      *strings.Builder
-	viewport viewport.Model
+	viewport *viewport.Model
 	status   string
 	final    *pb.ExecutionResult
 
@@ -175,7 +175,7 @@ func newExecModel(exec pb.ExecutionServiceClient, scripts pb.ScriptServiceClient
 		exec: exec, scripts: scripts,
 		scriptTbl: st, execTbl: et,
 		nameIn: name, fnIn: fn, argsIn: args, srcArea: src, pathIn: path,
-		viewport: vp,
+		viewport: &vp,
 		out:     &strings.Builder{},
 		follow:  true,
 	}
@@ -269,9 +269,9 @@ func (m *execModel) applyFocus() {
 	}
 }
 
-// wantsTab is always true: the Execute tab always renders an input form whose
-// fields (and the exec list) are navigated with tab/shift+tab. Use 1-6 to
-// switch top-level tabs from this tab.
+// wantsTab reports whether the Execute screen owns the tab/shift+tab keys.
+// Execute always owns tab/shift+tab (form-field cycling and zone entry); use
+// 1-6 to switch top-level tabs.
 func (m execModel) wantsTab() bool { return true }
 
 func (m execModel) Update(msg tea.Msg) (execModel, tea.Cmd) {
@@ -620,7 +620,9 @@ func (m execModel) renderStatus(width int) string {
 		parts = append(parts, fmt.Sprintf("%d bytes", len(m.final.GetOutput())))
 	}
 	if m.err != "" {
-		parts = append(parts, errorStyle.Render(m.err))
+		// Bound the error so a long message plus the zone hint cannot wrap and
+		// steal a row from the output viewport.
+		parts = append(parts, errorStyle.Render(truncate(m.err, width/2)))
 	}
 	zoneHint := map[focusZone]string{
 		zoneOutput:  "up/dn j/k scroll  g/G  F follow  e edit  H history",
@@ -688,7 +690,7 @@ func (m execModel) renderHistory(width, height int) string {
 	if height < 2 {
 		height = 2
 	}
-	m.execTbl.SetHeight(height - 2) // leave room for header + hint
+	m.execTbl.SetHeight(height - 1) // leave room for the title row
 	title := headerStyle.Width(width).Render(fmt.Sprintf("Executions (%d)  up/dn select  c cancel  C force  H close", len(m.execs)))
 	hint := ""
 	if m.zone == zoneHistory {
@@ -721,6 +723,9 @@ func (m execModel) renderFormPane(width, height int) string {
 
 	switch m.mode {
 	case execLoaded:
+		// Bound the picker by the pane height: leave room for the Script label
+		// plus the Function and Args rows (3 rows total).
+		m.scriptTbl.SetHeight(clampInt(height-3, 1, 6))
 		b.WriteString(marker(m.fieldAt(m.focus) == fkScriptTbl))
 		b.WriteString(label.Render("Script:"))
 		b.WriteString("\n")
@@ -734,6 +739,9 @@ func (m execModel) renderFormPane(width, height int) string {
 		b.WriteString(label.Render("Args: "))
 		b.WriteString(m.argsIn.View())
 	case execInline:
+		// Bound the source area by the pane height, leaving one row for the
+		// Source label.
+		m.srcArea.SetHeight(clampInt(height-1, 1, height))
 		b.WriteString(marker(m.fieldAt(m.focus) == fkSrc))
 		b.WriteString(label.Render("Source:"))
 		b.WriteString("\n")
@@ -951,13 +959,13 @@ func (m execModel) scrollOutput(msg tea.KeyMsg) (execModel, tea.Cmd) {
 	prevY := m.viewport.YOffset
 	switch msg.String() {
 	case "up", "k":
-		m.viewport.LineUp(1)
+		m.viewport.ScrollUp(1)
 	case "down", "j":
-		m.viewport.LineDown(1)
+		m.viewport.ScrollDown(1)
 	case "pgup", "ctrl+u":
-		m.viewport.HalfViewUp()
+		m.viewport.HalfPageUp()
 	case "pgdown", "ctrl+d":
-		m.viewport.HalfViewDown()
+		m.viewport.HalfPageDown()
 	case "g":
 		m.viewport.GotoTop()
 	case "G", "F":

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -399,6 +400,30 @@ func TestExecRenderNoPanic(t *testing.T) {
 				t.Fatalf("%s @ %v: View returned empty", st.name, size)
 			}
 		}
+	}
+}
+
+// TestExecScrollIntegration guards the value/pointer-receiver viewport bug
+// (C1): a View between Updates must establish viewport content + follow-tail
+// that persists to the next Update, so scrolling up actually moves the offset
+// and pauses follow. With a value viewport field this fails (content is lost).
+func TestExecScrollIntegration(t *testing.T) {
+	m := newExecModel(nil, nil)
+	m.zone = zoneOutput
+	// Stream enough output to be scrollable in an 80x24 viewport.
+	for i := 0; i < 30; i++ {
+		m, _ = m.Update(streamChunkMsg{data: fmt.Sprintf("line %02d", i)})
+	}
+	// In the real loop a View runs between Updates; it must persist viewport
+	// state to the next Update.
+	_ = m.View(80, 24)
+
+	m2, _ := m.Update(tea.KeyMsg{Type: tea.KeyUp})
+	if m2.follow {
+		t.Fatalf("scrolling up must pause follow (follow should be false)")
+	}
+	if m2.viewport.YOffset <= 0 {
+		t.Fatalf("scrolling up must advance YOffset above 0; got %d", m2.viewport.YOffset)
 	}
 }
 

@@ -562,49 +562,139 @@ func (m *execModel) refreshExecTable() {
 }
 
 func (m execModel) View(width, height int) string {
-	var b strings.Builder
-	b.WriteString(headerStyle.Width(70).Render(fmt.Sprintf("Execute  [mode: %s]  (ctrl+m cycle, ctrl+e run)", m.mode)))
-	b.WriteString("\n\n")
-	b.WriteString(m.renderForm(width))
-	b.WriteString("\n\n")
-
-	b.WriteString(headerStyle.Width(70).Render("Output"))
-	b.WriteString("\n")
-	m.viewport.SetContent(m.outputContent())
-	m.viewport.Width = clampInt(width, 40, 120)
-	m.viewport.Height = 8
-	b.WriteString(m.viewport.View())
-	if m.status != "" {
-		b.WriteString("\n")
-		b.WriteString(labelStyle.Render("  status: "))
-		b.WriteString(valueStyle.Render(m.status))
+	if width < 1 {
+		width = 1
 	}
+	editing := m.zone == zoneForm
+	lo := computeExecLayout(width, height, editing, m.historyOpen)
 
-	b.WriteString("\n\n")
-	b.WriteString(headerStyle.Width(70).Render(fmt.Sprintf("Executions (%d)", len(m.execs))))
-	b.WriteString("\n\n")
-	if len(m.execs) == 0 && !m.running {
-		b.WriteString(emptyStyle.Render("  No executions yet"))
+	var middle string
+	if editing {
+		left := m.renderFormPane(lo.inputW, lo.paneH)
+		divider := lipgloss.NewStyle().Foreground(lipgloss.Color("#333333")).Render("│")
+		right := m.renderOutput(lo.outputW, lo.paneH)
+		middle = lipgloss.JoinHorizontal(lipgloss.Top, left, divider, right)
 	} else {
-		b.WriteString(m.execTbl.View())
-		b.WriteString("\n")
-		focused := m.fieldAt(m.focus) == fkExecTbl
-		hint := "  [tab] focus exec list to cancel"
-		if focused {
-			hint = "  [c] cancel  [C] force cancel  [↑/↓] select"
-		}
-		b.WriteString(hintStyle.Render(hint))
+		bar := m.renderFormBar(width)
+		out := m.renderOutput(lo.outputW, lo.outputH)
+		middle = lipgloss.JoinVertical(lipgloss.Top, bar, out)
 	}
 
-	if m.err != "" {
-		b.WriteString("\n\n")
-		b.WriteString(errorStyle.Render("  ⚠ " + m.err))
+	if m.historyOpen {
+		middle = lipgloss.JoinVertical(lipgloss.Top, middle, m.renderHistory(width, lo.historyH))
 	}
+
+	header := headerStyle.Width(width).Render(m.execHeader())
+	status := m.renderStatus(width)
+
+	out := lipgloss.JoinVertical(lipgloss.Top, header, middle, status)
+
 	if m.confirm.active() {
-		b.WriteString("\n\n")
-		b.WriteString(renderConfirmBox(m.confirm.prompt, width))
+		out = lipgloss.JoinVertical(lipgloss.Top, out, renderConfirmBox(m.confirm.prompt, width))
 	}
-	return b.String()
+	return out
+}
+
+func (m execModel) execHeader() string {
+	return fmt.Sprintf("Execute  mode:%s  %s", m.mode, m.runStateSummary())
+}
+
+func (m execModel) runStateSummary() string {
+	switch {
+	case m.running:
+		return successStyle.Render("● running ") + m.runningLabel
+	case m.status != "":
+		return m.status
+	default:
+		return hintStyle.Render("ctrl+m mode  ctrl+e run")
+	}
+}
+
+func (m execModel) renderStatus(width int) string {
+	followMark := "follow"
+	if !m.follow {
+		followMark = "follow off"
+	}
+	parts := []string{followMark}
+	if m.final != nil {
+		parts = append(parts, fmt.Sprintf("%d bytes", len(m.final.GetOutput())))
+	}
+	if m.err != "" {
+		parts = append(parts, errorStyle.Render(m.err))
+	}
+	zoneHint := map[focusZone]string{
+		zoneOutput:  "up/dn j/k scroll  g/G  F follow  e edit  H history",
+		zoneForm:    "tab fields  ctrl+e run  ctrl+m mode  esc back",
+		zoneHistory: "up/dn select  c cancel  C force  H close",
+	}[m.zone]
+	line := fmt.Sprintf(" %s   %s", strings.Join(parts, "  "), hintStyle.Render(zoneHint))
+	return lipgloss.NewStyle().Width(width).Render(line)
+}
+
+func (m execModel) renderOutput(width, height int) string {
+	if width < 1 {
+		width = 1
+	}
+	if height < 1 {
+		height = 1
+	}
+	m.viewport.Width = width
+	m.viewport.Height = height
+	m.viewport.SetContent(m.outputContent())
+	if m.follow {
+		m.viewport.GotoBottom()
+	}
+	return m.viewport.View()
+}
+
+func (m execModel) renderFormBar(width int) string {
+	line := fmt.Sprintf(" mode:%s  %s  %s",
+		m.mode,
+		m.fieldSummary(),
+		hintStyle.Render("[e] edit  [ctrl+e] run  [ctrl+m] mode"))
+	return lipgloss.NewStyle().Width(width).Render(line)
+}
+
+// fieldSummary is a one-line description of the active form field for the bar.
+func (m execModel) fieldSummary() string {
+	switch m.fieldAt(m.focus) {
+	case fkName:
+		return "name:" + orPlaceholder(m.nameIn.Value(), "script name")
+	case fkFn:
+		return "fn:" + orPlaceholder(m.fnIn.Value(), "function")
+	case fkArgs:
+		return "args:" + orPlaceholder(m.argsIn.Value(), "a,b,c")
+	case fkSrc:
+		return "src:" + orPlaceholder(m.srcArea.Value(), "Lua source")
+	case fkPath:
+		return "path:" + orPlaceholder(m.pathIn.Value(), "/path/file.lua")
+	case fkScriptTbl:
+		if row := m.scriptTbl.SelectedRow(); len(row) > 0 {
+			return "script:" + row[0]
+		}
+		return "script:(none)"
+	}
+	return ""
+}
+
+func orPlaceholder(v, ph string) string {
+	if strings.TrimSpace(v) == "" {
+		return hintStyle.Render("<" + ph + ">")
+	}
+	return truncate(strings.ReplaceAll(v, "\n", " "), 40)
+}
+
+func (m execModel) renderHistory(width, height int) string {
+	if height < 2 {
+		height = 2
+	}
+	m.execTbl.SetHeight(height - 2) // leave room for header + hint
+	title := headerStyle.Width(width).Render(fmt.Sprintf("Executions (%d)  up/dn select  c cancel  C force  H close", len(m.execs)))
+	hint := ""
+	if m.zone == zoneHistory {
+		hint = hintStyle.Render("  ▸ focused")
+	}
+	return lipgloss.JoinVertical(lipgloss.Top, title+hint, m.execTbl.View())
 }
 
 func (m execModel) outputContent() string {
@@ -619,7 +709,7 @@ func (m execModel) outputContent() string {
 	return s.String()
 }
 
-func (m execModel) renderForm(width int) string {
+func (m execModel) renderFormPane(width, height int) string {
 	var b strings.Builder
 	marker := func(on bool) string {
 		if on {

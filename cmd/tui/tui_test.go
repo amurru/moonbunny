@@ -379,6 +379,29 @@ func TestExecAutoFollow(t *testing.T) {
 	}
 }
 
+func TestExecRenderNoPanic(t *testing.T) {
+	states := []struct {
+		name    string
+		zone    focusZone
+		history bool
+	}{
+		{"reading", zoneOutput, false},
+		{"editing", zoneForm, false},
+		{"history-open", zoneHistory, true},
+	}
+	for _, st := range states {
+		for _, size := range [][2]int{{80, 24}, {200, 50}} {
+			m := newExecModel(nil, nil)
+			m.zone = st.zone
+			m.historyOpen = st.history
+			out := m.View(size[0], size[1])
+			if out == "" {
+				t.Fatalf("%s @ %v: View returned empty", st.name, size)
+			}
+		}
+	}
+}
+
 // keyMsg builds a tea.KeyMsg for the given key string.
 func keyMsg(s string) tea.KeyMsg {
 	switch s {

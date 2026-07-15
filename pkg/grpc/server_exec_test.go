@@ -1,8 +1,10 @@
 package grpc_test
 
 import (
+	"context"
 	"io"
 	"testing"
+	"time"
 
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -176,6 +178,15 @@ func TestExecuteStream(t *testing.T) {
 		msgs = append(msgs, m)
 	}
 
+	// The first message must be a STATUS chunk announcing the execution id,
+	// so clients can cancel a streaming run.
+	if len(msgs) == 0 || msgs[0].Type != pb.ExecuteStreamResponse_STREAM_TYPE_STATUS {
+		t.Fatalf("expected first message STATUS, got %+v", msgs[:1])
+	}
+	if id := msgs[0].GetMetadata()["execution_id"]; id == "" {
+		t.Fatalf("expected execution_id in first message metadata, got %+v", msgs[0].GetMetadata())
+	}
+
 	// Expect three OUTPUT events followed by one COMPLETE.
 	outputs := 0
 	for _, m := range msgs {
@@ -195,5 +206,51 @@ func TestExecuteStream(t *testing.T) {
 	}
 	if last.FinalResult.Output != "line1\nline2\nline3\n" {
 		t.Fatalf("final output = %q", last.FinalResult.Output)
+	}
+}
+
+// TestExecuteStreamAnnouncesIDAndIsCancelable verifies the server change that
+// lets a client learn a streaming run's execution_id (from the first chunk's
+// metadata) and cancel it while still active.
+func TestExecuteStreamAnnouncesIDAndIsCancelable(t *testing.T) {
+	ctx, conn := newTestClient(t)
+	c := pb.NewExecutionServiceClient(conn)
+
+	sctx, scancel := context.WithTimeout(ctx, 15*time.Second)
+	defer scancel()
+
+	stream, err := c.ExecuteStream(sctx, &pb.ExecuteRequest{
+		Source: `system.execute("sleep 3")`,
+	})
+	if err != nil {
+		t.Fatalf("ExecuteStream: %v", err)
+	}
+
+	first, err := stream.Recv()
+	if err != nil {
+		t.Fatalf("Recv first: %v", err)
+	}
+	if first.Type != pb.ExecuteStreamResponse_STREAM_TYPE_STATUS {
+		t.Fatalf("expected first message STATUS, got %v", first.Type)
+	}
+	execID := first.GetMetadata()["execution_id"]
+	if execID == "" {
+		t.Fatalf("expected execution_id in first message metadata, got %+v", first.GetMetadata())
+	}
+
+	// While the run is still active, cancelling by that id must succeed.
+	cancelResp, err := c.CancelExecution(ctx, &pb.CancelExecutionRequest{ExecutionId: execID})
+	if err != nil {
+		t.Fatalf("CancelExecution: %v", err)
+	}
+	if !cancelResp.GetSuccess() {
+		t.Fatalf("expected cancel success=true for active stream %s, got %+v", execID, cancelResp)
+	}
+
+	// Drain the stream so the server-side goroutine cleans up.
+	for {
+		if _, err := stream.Recv(); err != nil {
+			break
+		}
 	}
 }

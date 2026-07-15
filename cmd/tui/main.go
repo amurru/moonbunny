@@ -10,7 +10,6 @@ import (
 
 	"github.com/charmbracelet/bubbles/spinner"
 	"github.com/charmbracelet/bubbles/table"
-	"github.com/charmbracelet/bubbles/viewport"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 	"google.golang.org/grpc"
@@ -20,67 +19,18 @@ import (
 	pb "shodow/moonbunny/proto"
 )
 
-var (
-	titleStyle = lipgloss.NewStyle().
-			Bold(true).
-			Foreground(lipgloss.Color("#FAFAFA")).
-			Background(lipgloss.Color("#7D56F4")).
-			Padding(0, 1)
-
-	tabStyle = lipgloss.NewStyle().
-			Bold(true).
-			Foreground(lipgloss.Color("#888888")).
-			Padding(0, 1)
-
-	activeTabStyle = lipgloss.NewStyle().
-			Bold(true).
-			Foreground(lipgloss.Color("#FAFAFA")).
-			Background(lipgloss.Color("#7D56F4")).
-			Padding(0, 1)
-
-	statusConnectedStyle = lipgloss.NewStyle().
-				Foreground(lipgloss.Color("#04B575")).
-				Bold(true)
-
-	statusDisconnectedStyle = lipgloss.NewStyle().
-				Foreground(lipgloss.Color("#FF6B6B")).
-				Bold(true)
-
-	labelStyle = lipgloss.NewStyle().
-			Foreground(lipgloss.Color("#888888")).
-			Bold(true)
-
-	valueStyle = lipgloss.NewStyle().
-			Foreground(lipgloss.Color("#FAFAFA"))
-
-	errorStyle = lipgloss.NewStyle().
-			Foreground(lipgloss.Color("#FF6B6B")).
-			Bold(true)
-
-	headerStyle = lipgloss.NewStyle().
-			Bold(true).
-			Foreground(lipgloss.Color("#7D56F4")).
-			BorderBottom(true).
-			BorderForeground(lipgloss.Color("#333333"))
-
-	connectedDot = lipgloss.NewStyle().
-			Foreground(lipgloss.Color("#04B575")).
-			Bold(true).
-			Render("●")
-
-	disconnectedDot = lipgloss.NewStyle().
-				Foreground(lipgloss.Color("#FF6B6B")).
-				Bold(true).
-				Render("●")
-)
-
 type tab int
 
 const (
 	tabDashboard tab = iota
 	tabClients
 	tabConfig
+	tabScripts
+	tabExecutions
+	tabVM
 )
+
+var tabLabels = []string{"1 Dashboard", "2 Clients", "3 Config", "4 Scripts", "5 Executions", "6 VM"}
 
 type serverData struct {
 	health  *pb.HealthResponse
@@ -92,9 +42,12 @@ type serverData struct {
 type tickMsg struct{}
 
 type model struct {
-	addr       string
-	conn       *grpc.ClientConn
-	status     pb.StatusServiceClient
+	addr    string
+	conn    *grpc.ClientConn
+	status  pb.StatusServiceClient
+	scripts pb.ScriptServiceClient
+	exec    pb.ExecutionServiceClient
+
 	width      int
 	height     int
 	activeTab  tab
@@ -103,9 +56,12 @@ type model struct {
 	connected  bool
 	loading    bool
 	spinner    spinner.Model
-	viewport   viewport.Model
 	lastUpdate time.Time
-	table      table.Model
+	table      table.Model // clients table (tab 2)
+
+	scriptsTab scriptsModel
+	execTab    execModel
+	vmTab      vmModel
 }
 
 func newModel(addr string) model {
@@ -125,8 +81,6 @@ func newModel(addr string) model {
 		table.WithFocused(true),
 		table.WithHeight(10),
 	)
-
-	s.Style = lipgloss.NewStyle().Foreground(lipgloss.Color("#7D56F4"))
 
 	return model{
 		addr:      addr,
@@ -169,7 +123,7 @@ type dataMsg struct {
 
 func (m model) fetchData() tea.Cmd {
 	return func() tea.Msg {
-		if m.conn == nil {
+		if m.status == nil {
 			return dataMsg{err: fmt.Errorf("not connected")}
 		}
 
@@ -214,38 +168,29 @@ func (m model) fetchData() tea.Cmd {
 	}
 }
 
+// refreshActive issues the active management tab's data-refresh command so its
+// lists/stats stay live on each tick and immediately on tab switch.
+func (m model) refreshActive() tea.Cmd {
+	switch m.activeTab {
+	case tabScripts:
+		return m.scriptsTab.refresh()
+	case tabExecutions:
+		return m.execTab.refresh()
+	case tabVM:
+		return m.vmTab.refresh()
+	}
+	return nil
+}
+
 func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
 	case tea.WindowSizeMsg:
 		m.width = msg.Width
 		m.height = msg.Height
-		m.viewport.Width = msg.Width
-		m.viewport.Height = msg.Height - 6
 		return m, nil
 
 	case tea.KeyMsg:
-		switch msg.String() {
-		case "ctrl+c", "q":
-			if m.conn != nil {
-				m.conn.Close()
-			}
-			return m, tea.Quit
-		case "1":
-			m.activeTab = tabDashboard
-			return m, nil
-		case "2":
-			m.activeTab = tabClients
-			return m, nil
-		case "3":
-			m.activeTab = tabConfig
-			return m, nil
-		case "tab":
-			m.activeTab = (m.activeTab + 1) % 3
-			return m, nil
-		case "shift+tab":
-			m.activeTab = (m.activeTab + 2) % 3
-			return m, nil
-		}
+		return m.handleKey(msg)
 
 	case connectMsg:
 		if msg.err != nil {
@@ -255,8 +200,13 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		m.conn = msg.conn
 		m.status = pb.NewStatusServiceClient(msg.conn)
+		m.scripts = pb.NewScriptServiceClient(msg.conn)
+		m.exec = pb.NewExecutionServiceClient(msg.conn)
 		m.connected = true
 		m.loading = false
+		m.scriptsTab = newScriptsModel(m.scripts)
+		m.execTab = newExecModel(m.exec, m.scripts)
+		m.vmTab = newVMModel(m.status)
 		return m, m.fetchData()
 
 	case dataMsg:
@@ -272,15 +222,58 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, tickCmd()
 
 	case tickMsg:
+		cmds := []tea.Cmd{tickCmd()}
 		if m.connected {
-			return m, m.fetchData()
+			cmds = append(cmds, m.fetchData(), m.refreshActive())
 		}
-		return m, tickCmd()
+		return m, tea.Batch(cmds...)
 	}
 
-	var cmds []tea.Cmd
-	m.spinner, _ = m.spinner.Update(msg)
-	return m, tea.Batch(cmds...)
+	// Route any other message (sub-model data msgs, widget events) to the
+	// active management tab.
+	return m.delegate(msg)
+}
+
+func (m model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	switch msg.String() {
+	case "ctrl+c", "q":
+		if m.conn != nil {
+			m.conn.Close()
+		}
+		return m, tea.Quit
+	case "1", "2", "3", "4", "5", "6":
+		var n int
+		fmt.Sscanf(msg.String(), "%d", &n)
+		m.activeTab = tab(n - 1)
+		return m, m.refreshActive()
+	case "tab":
+		m.activeTab = (m.activeTab + 1) % tab(len(tabLabels))
+		return m, m.refreshActive()
+	case "shift+tab":
+		m.activeTab = (m.activeTab + tab(len(tabLabels)) - 1) % tab(len(tabLabels))
+		return m, m.refreshActive()
+	}
+	return m.delegate(msg)
+}
+
+// delegate forwards a message to the active management sub-model. Dashboard,
+// Clients, and Config have no interactive state, so they ignore keys.
+func (m model) delegate(msg tea.Msg) (model, tea.Cmd) {
+	switch m.activeTab {
+	case tabScripts:
+		var cmd tea.Cmd
+		m.scriptsTab, cmd = m.scriptsTab.Update(msg)
+		return m, cmd
+	case tabExecutions:
+		var cmd tea.Cmd
+		m.execTab, cmd = m.execTab.Update(msg)
+		return m, cmd
+	case tabVM:
+		var cmd tea.Cmd
+		m.vmTab, cmd = m.vmTab.Update(msg)
+		return m, cmd
+	}
+	return m, nil
 }
 
 func (m model) View() string {
@@ -302,6 +295,12 @@ func (m model) View() string {
 		b.WriteString(m.renderClients())
 	case tabConfig:
 		b.WriteString(m.renderConfig())
+	case tabScripts:
+		b.WriteString(m.scriptsTab.View(m.width, m.height))
+	case tabExecutions:
+		b.WriteString(m.execTab.View(m.width, m.height))
+	case tabVM:
+		b.WriteString(m.vmTab.View(m.width, m.height))
 	}
 
 	if m.err != nil {
@@ -310,7 +309,7 @@ func (m model) View() string {
 	}
 
 	b.WriteString("\n")
-	b.WriteString(lipgloss.NewStyle().Foreground(lipgloss.Color("#555555")).Render("  [1-3] tabs  [q] quit  [tab] next"))
+	b.WriteString(lipgloss.NewStyle().Foreground(lipgloss.Color("#555555")).Render("  [1-6] tabs  [tab] next  [q] quit"))
 
 	return b.String()
 }
@@ -328,17 +327,14 @@ func (m model) renderHeader() string {
 }
 
 func (m model) renderTabs() string {
-	tabs := []string{"1 Dashboard", "2 Clients", "3 Config"}
 	var styled []string
-
-	for i, t := range tabs {
+	for i, t := range tabLabels {
 		if tab(i) == m.activeTab {
 			styled = append(styled, activeTabStyle.Render(t))
 		} else {
 			styled = append(styled, tabStyle.Render(t))
 		}
 	}
-
 	return strings.Join(styled, " ")
 }
 
@@ -357,12 +353,12 @@ func (m model) renderDashboard() string {
 			statusColor = "#FFD93D"
 		}
 
-		b.WriteString(m.renderKeyValue("Status", lipgloss.NewStyle().Foreground(lipgloss.Color(statusColor)).Bold(true).Render(statusStr)))
-		b.WriteString(m.renderKeyValue("Version", m.data.health.GetVersion()))
-		b.WriteString(m.renderKeyValue("Message", m.data.health.GetMessage()))
+		b.WriteString(renderKeyValue("Status", lipgloss.NewStyle().Foreground(lipgloss.Color(statusColor)).Bold(true).Render(statusStr)))
+		b.WriteString(renderKeyValue("Version", m.data.health.GetVersion()))
+		b.WriteString(renderKeyValue("Message", m.data.health.GetMessage()))
 
 		if m.data.health.GetTimestamp() != nil {
-			b.WriteString(m.renderKeyValue("Timestamp", m.data.health.GetTimestamp().AsTime().Format("2006-01-02 15:04:05")))
+			b.WriteString(renderKeyValue("Timestamp", m.data.health.GetTimestamp().AsTime().Format("2006-01-02 15:04:05")))
 		}
 	} else {
 		b.WriteString(errorStyle.Render("  No health data available"))
@@ -374,13 +370,13 @@ func (m model) renderDashboard() string {
 
 	if m.data.stats != nil && m.data.stats.GetServer() != nil {
 		s := m.data.stats.GetServer()
-		b.WriteString(m.renderKeyValue("Uptime", formatUptime(s.GetUptime())))
-		b.WriteString(m.renderKeyValue("Total Requests", fmt.Sprintf("%d", s.GetTotalRequests())))
-		b.WriteString(m.renderKeyValue("Active Connections", fmt.Sprintf("%d", s.GetActiveConnections())))
-		b.WriteString(m.renderKeyValue("Error Count", fmt.Sprintf("%d", s.GetErrorCount())))
-		b.WriteString(m.renderKeyValue("CPU Usage", fmt.Sprintf("%.1f%%", s.GetCpuUsagePercent())))
-		b.WriteString(m.renderKeyValue("Memory Used", fmt.Sprintf("%d MB", s.GetMemoryUsedMb())))
-		b.WriteString(m.renderKeyValue("Goroutines", fmt.Sprintf("%d", s.GetGoroutines())))
+		b.WriteString(renderKeyValue("Uptime", formatUptime(s.GetUptime())))
+		b.WriteString(renderKeyValue("Total Requests", fmt.Sprintf("%d", s.GetTotalRequests())))
+		b.WriteString(renderKeyValue("Active Connections", fmt.Sprintf("%d", s.GetActiveConnections())))
+		b.WriteString(renderKeyValue("Error Count", fmt.Sprintf("%d", s.GetErrorCount())))
+		b.WriteString(renderKeyValue("CPU Usage", fmt.Sprintf("%.1f%%", s.GetCpuUsagePercent())))
+		b.WriteString(renderKeyValue("Memory Used", fmt.Sprintf("%d MB", s.GetMemoryUsedMb())))
+		b.WriteString(renderKeyValue("Goroutines", fmt.Sprintf("%d", s.GetGoroutines())))
 	} else {
 		b.WriteString(errorStyle.Render("  No server stats available"))
 	}
@@ -391,11 +387,11 @@ func (m model) renderDashboard() string {
 		b.WriteString("\n\n")
 
 		e := m.data.stats.GetExecutions()
-		b.WriteString(m.renderKeyValue("Total Executions", fmt.Sprintf("%d", e.GetTotalExecutions())))
-		b.WriteString(m.renderKeyValue("Successful", fmt.Sprintf("%d", e.GetSuccessful())))
-		b.WriteString(m.renderKeyValue("Failed", fmt.Sprintf("%d", e.GetFailed())))
-		b.WriteString(m.renderKeyValue("Cancelled", fmt.Sprintf("%d", e.GetCancelled())))
-		b.WriteString(m.renderKeyValue("Timeout", fmt.Sprintf("%d", e.GetTimeout())))
+		b.WriteString(renderKeyValue("Total Executions", fmt.Sprintf("%d", e.GetTotalExecutions())))
+		b.WriteString(renderKeyValue("Successful", fmt.Sprintf("%d", e.GetSuccessful())))
+		b.WriteString(renderKeyValue("Failed", fmt.Sprintf("%d", e.GetFailed())))
+		b.WriteString(renderKeyValue("Cancelled", fmt.Sprintf("%d", e.GetCancelled())))
+		b.WriteString(renderKeyValue("Timeout", fmt.Sprintf("%d", e.GetTimeout())))
 	}
 
 	if m.data.stats != nil && m.data.stats.GetVm() != nil {
@@ -404,11 +400,11 @@ func (m model) renderDashboard() string {
 		b.WriteString("\n\n")
 
 		v := m.data.stats.GetVm()
-		b.WriteString(m.renderKeyValue("Pool Size", fmt.Sprintf("%d", v.GetPoolSize())))
-		b.WriteString(m.renderKeyValue("Available", fmt.Sprintf("%d", v.GetAvailable())))
-		b.WriteString(m.renderKeyValue("In Use", fmt.Sprintf("%d", v.GetInUse())))
-		b.WriteString(m.renderKeyValue("Total Acquisitions", fmt.Sprintf("%d", v.GetTotalAcquisitions())))
-		b.WriteString(m.renderKeyValue("Total Releases", fmt.Sprintf("%d", v.GetTotalReleases())))
+		b.WriteString(renderKeyValue("Pool Size", fmt.Sprintf("%d", v.GetPoolSize())))
+		b.WriteString(renderKeyValue("Available", fmt.Sprintf("%d", v.GetAvailable())))
+		b.WriteString(renderKeyValue("In Use", fmt.Sprintf("%d", v.GetInUse())))
+		b.WriteString(renderKeyValue("Total Acquisitions", fmt.Sprintf("%d", v.GetTotalAcquisitions())))
+		b.WriteString(renderKeyValue("Total Releases", fmt.Sprintf("%d", v.GetTotalReleases())))
 	}
 
 	if m.data.version != nil {
@@ -416,10 +412,10 @@ func (m model) renderDashboard() string {
 		b.WriteString(headerStyle.Width(60).Render("Build Info"))
 		b.WriteString("\n\n")
 
-		b.WriteString(m.renderKeyValue("Version", m.data.version.GetVersion()))
-		b.WriteString(m.renderKeyValue("Git Commit", m.data.version.GetGitCommit()))
-		b.WriteString(m.renderKeyValue("Build Date", m.data.version.GetBuildDate()))
-		b.WriteString(m.renderKeyValue("Go Version", m.data.version.GetGoVersion()))
+		b.WriteString(renderKeyValue("Version", m.data.version.GetVersion()))
+		b.WriteString(renderKeyValue("Git Commit", m.data.version.GetGitCommit()))
+		b.WriteString(renderKeyValue("Build Date", m.data.version.GetBuildDate()))
+		b.WriteString(renderKeyValue("Go Version", m.data.version.GetGoVersion()))
 	}
 
 	return b.String()
@@ -432,7 +428,6 @@ func (m model) renderClients() string {
 	b.WriteString("\n\n")
 
 	if m.data.clients == nil || len(m.data.clients.GetClients()) == 0 {
-		emptyStyle := lipgloss.NewStyle().Foreground(lipgloss.Color("#666666")).Italic(true)
 		b.WriteString(emptyStyle.Render("  No clients connected"))
 		return b.String()
 	}
@@ -468,8 +463,7 @@ func (m model) renderClients() string {
 	b.WriteString(m.table.View())
 
 	b.WriteString("\n")
-	totalStyle := lipgloss.NewStyle().Foreground(lipgloss.Color("#888888"))
-	b.WriteString(totalStyle.Render(fmt.Sprintf("  Total: %d clients", m.data.clients.GetTotalCount())))
+	b.WriteString(lipgloss.NewStyle().Foreground(lipgloss.Color("#888888")).Render(fmt.Sprintf("  Total: %d clients", m.data.clients.GetTotalCount())))
 
 	return b.String()
 }
@@ -480,41 +474,37 @@ func (m model) renderConfig() string {
 	b.WriteString(headerStyle.Width(60).Render("Server Configuration"))
 	b.WriteString("\n\n")
 
-	b.WriteString(m.renderKeyValue("gRPC Address", m.addr))
+	b.WriteString(renderKeyValue("gRPC Address", m.addr))
 
 	if m.data.version != nil {
-		b.WriteString(m.renderKeyValue("Server Version", m.data.version.GetVersion()))
+		b.WriteString(renderKeyValue("Server Version", m.data.version.GetVersion()))
 	}
 
 	if m.data.health != nil {
-		b.WriteString(m.renderKeyValue("Health Status", m.data.health.GetStatus().String()))
-		b.WriteString(m.renderKeyValue("Health Message", m.data.health.GetMessage()))
+		b.WriteString(renderKeyValue("Health Status", m.data.health.GetStatus().String()))
+		b.WriteString(renderKeyValue("Health Message", m.data.health.GetMessage()))
 	}
 
 	if m.data.stats != nil && m.data.stats.GetServer() != nil {
 		s := m.data.stats.GetServer()
-		b.WriteString(m.renderKeyValue("Max Memory", fmt.Sprintf("%d MB", s.GetMemoryUsedMb())))
-		b.WriteString(m.renderKeyValue("Active Connections", fmt.Sprintf("%d", s.GetActiveConnections())))
+		b.WriteString(renderKeyValue("Max Memory", fmt.Sprintf("%d MB", s.GetMemoryUsedMb())))
+		b.WriteString(renderKeyValue("Active Connections", fmt.Sprintf("%d", s.GetActiveConnections())))
 	}
 
 	if m.data.stats != nil && m.data.stats.GetVm() != nil {
 		v := m.data.stats.GetVm()
-		b.WriteString(m.renderKeyValue("VM Pool Size", fmt.Sprintf("%d", v.GetPoolSize())))
+		b.WriteString(renderKeyValue("VM Pool Size", fmt.Sprintf("%d", v.GetPoolSize())))
 	}
 
 	b.WriteString("\n")
 	b.WriteString(headerStyle.Width(60).Render("Connection"))
 	b.WriteString("\n\n")
 
-	b.WriteString(m.renderKeyValue("Address", m.addr))
-	b.WriteString(m.renderKeyValue("Status", connectedDot+" Connected"))
-	b.WriteString(m.renderKeyValue("Last Update", m.lastUpdate.Format("15:04:05")))
+	b.WriteString(renderKeyValue("Address", m.addr))
+	b.WriteString(renderKeyValue("Status", connectedDot+" Connected"))
+	b.WriteString(renderKeyValue("Last Update", m.lastUpdate.Format("15:04:05")))
 
 	return b.String()
-}
-
-func (m model) renderKeyValue(key, value string) string {
-	return fmt.Sprintf("  %s %s\n", labelStyle.Render(key+":"), valueStyle.Render(value))
 }
 
 func formatUptime(ts interface{}) string {

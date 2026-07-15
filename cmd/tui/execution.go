@@ -1,0 +1,743 @@
+package main
+
+import (
+	"context"
+	"fmt"
+	"io"
+	"os"
+	"strings"
+	"time"
+
+	"github.com/charmbracelet/bubbles/table"
+	"github.com/charmbracelet/bubbles/textarea"
+	"github.com/charmbracelet/bubbles/textinput"
+	"github.com/charmbracelet/bubbles/viewport"
+	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/lipgloss"
+
+	pb "shodow/moonbunny/proto"
+)
+
+// execModel powers tab 5 (Executions): run Lua via one of four input methods,
+// see live streamed output, and cancel running jobs from the executions list.
+type execMode int
+
+const (
+	execLoaded execMode = iota
+	execInline
+	execFile
+	execNamed
+)
+
+func (e execMode) String() string {
+	switch e {
+	case execLoaded:
+		return "loaded"
+	case execInline:
+		return "inline"
+	case execFile:
+		return "file"
+	case execNamed:
+		return "named"
+	}
+	return "?"
+}
+
+// fieldKind identifies which widget is at a focus index for the active mode.
+type fieldKind int
+
+const (
+	fkNone fieldKind = iota
+	fkScriptTbl
+	fkName
+	fkFn
+	fkArgs
+	fkSrc
+	fkPath
+	fkExecTbl
+)
+
+type execModel struct {
+	exec    pb.ExecutionServiceClient
+	scripts pb.ScriptServiceClient
+
+	mode execMode
+
+	scriptTbl  table.Model
+	scriptList []*pb.ScriptInfo
+	nameIn     textinput.Model
+	fnIn       textinput.Model
+	argsIn     textinput.Model
+	srcArea    textarea.Model
+	pathIn     textinput.Model
+	focus      int
+
+	out      strings.Builder
+	viewport viewport.Model
+	status   string
+	final    *pb.ExecutionResult
+
+	running      bool
+	runningID    string
+	runningLabel string
+	stream       pb.ExecutionService_ExecuteStreamClient
+	streamCancel context.CancelFunc
+
+	execTbl table.Model
+	execs   []*pb.ExecutionSummary
+
+	confirm confirmState
+	err     string
+}
+
+type execRefreshMsg struct {
+	scripts []*pb.ScriptInfo
+	execs   []*pb.ExecutionSummary
+	err     error
+}
+
+type streamReadyMsg struct {
+	stream pb.ExecutionService_ExecuteStreamClient
+	cancel context.CancelFunc
+	err    error
+	label  string
+}
+
+type streamChunkMsg struct {
+	execID string
+	kind   pb.ExecuteStreamResponse_StreamType
+	data   string
+	final  *pb.ExecutionResult
+	err    error
+}
+
+type execResultMsg struct {
+	executionID string
+	label       string
+	result      *pb.ExecutionResult
+	err         error
+}
+
+type execCancelResultMsg struct {
+	id    string
+	force bool
+	err   error
+}
+
+func newExecModel(exec pb.ExecutionServiceClient, scripts pb.ScriptServiceClient) execModel {
+	st := table.New(
+		table.WithColumns([]table.Column{{Title: "Script", Width: 26}}),
+		table.WithHeight(6),
+	)
+	et := table.New(
+		table.WithColumns([]table.Column{
+			{Title: "ID", Width: 20},
+			{Title: "Script", Width: 18},
+			{Title: "Status", Width: 12},
+			{Title: "Duration", Width: 10},
+			{Title: "OK", Width: 5},
+		}),
+		table.WithHeight(6),
+	)
+	name := textinput.New()
+	name.Placeholder = "script name"
+	name.CharLimit = 64
+	fn := textinput.New()
+	fn.Placeholder = "function (blank = run whole script)"
+	fn.CharLimit = 64
+	args := textinput.New()
+	args.Placeholder = "a, b, c"
+	args.CharLimit = 128
+	src := textarea.New()
+	src.Placeholder = "Lua source (multiline)..."
+	src.SetHeight(4)
+	path := textinput.New()
+	path.Placeholder = "/path/to/file.lua"
+	path.CharLimit = 256
+	vp := viewport.New(70, 8)
+	return execModel{
+		exec: exec, scripts: scripts,
+		scriptTbl: st, execTbl: et,
+		nameIn: name, fnIn: fn, argsIn: args, srcArea: src, pathIn: path,
+		viewport: vp,
+	}
+}
+
+func (m execModel) refresh() tea.Cmd {
+	if m.exec == nil {
+		return nil
+	}
+	execSvc, scriptSvc := m.exec, m.scripts
+	return func() tea.Msg {
+		ctx, cancel := callCtx()
+		defer cancel()
+		var (
+			scripts []*pb.ScriptInfo
+			execs   []*pb.ExecutionSummary
+		)
+		if scriptSvc != nil {
+			if lr, err := scriptSvc.ListScripts(ctx, &pb.ListScriptsRequest{}); err == nil {
+				scripts = lr.GetScripts()
+			}
+		}
+		er, err := execSvc.ListExecutions(ctx, &pb.ListExecutionsRequest{})
+		if err == nil {
+			execs = er.GetExecutions()
+		}
+		return execRefreshMsg{scripts: scripts, execs: execs, err: err}
+	}
+}
+
+func (m execModel) fieldCount() int {
+	switch m.mode {
+	case execLoaded, execNamed:
+		return 4 // three fields + exec list
+	case execInline, execFile:
+		return 2 // one field + exec list
+	}
+	return 1
+}
+
+func (m execModel) fieldAt(i int) fieldKind {
+	if i == m.fieldCount()-1 {
+		return fkExecTbl
+	}
+	switch m.mode {
+	case execLoaded:
+		switch i {
+		case 0:
+			return fkScriptTbl
+		case 1:
+			return fkFn
+		case 2:
+			return fkArgs
+		}
+	case execInline:
+		if i == 0 {
+			return fkSrc
+		}
+	case execFile:
+		if i == 0 {
+			return fkPath
+		}
+	case execNamed:
+		switch i {
+		case 0:
+			return fkName
+		case 1:
+			return fkFn
+		case 2:
+			return fkArgs
+		}
+	}
+	return fkNone
+}
+
+// applyFocus blurs every text field, then focuses the one at the current index.
+func (m *execModel) applyFocus() {
+	m.nameIn.Blur()
+	m.fnIn.Blur()
+	m.argsIn.Blur()
+	m.srcArea.Blur()
+	m.pathIn.Blur()
+	switch m.fieldAt(m.focus) {
+	case fkName:
+		m.nameIn.Focus()
+	case fkFn:
+		m.fnIn.Focus()
+	case fkArgs:
+		m.argsIn.Focus()
+	case fkSrc:
+		m.srcArea.Focus()
+	case fkPath:
+		m.pathIn.Focus()
+	}
+}
+
+func (m execModel) Update(msg tea.Msg) (execModel, tea.Cmd) {
+	if m.confirm.active() {
+		if k, ok := msg.(tea.KeyMsg); ok {
+			switch k.String() {
+			case "y", "Y":
+				var cmd tea.Cmd
+				m.confirm, cmd = m.confirm.accept()
+				return m, cmd
+			case "n", "N", "esc":
+				m.confirm = m.confirm.dismiss()
+				return m, nil
+			}
+		}
+	}
+
+	switch msg := msg.(type) {
+	case execRefreshMsg:
+		if msg.err != nil {
+			m.err = fmt.Sprintf("refresh: %v", msg.err)
+		} else {
+			m.err = ""
+		}
+		if msg.scripts != nil {
+			m.scriptList = msg.scripts
+			m.scriptTbl.SetRows(scriptNameRows(msg.scripts))
+		}
+		if msg.execs != nil {
+			m.execs = msg.execs
+		}
+		m.refreshExecTable()
+		return m, nil
+
+	case streamReadyMsg:
+		if msg.err != nil {
+			m.running = false
+			m.err = fmt.Sprintf("execute: %v", msg.err)
+			return m, nil
+		}
+		m.running = true
+		m.runningLabel = msg.label
+		m.runningID = ""
+		m.stream = msg.stream
+		m.streamCancel = msg.cancel
+		m.status = "running..."
+		return m, recvChunk(m.stream)
+
+	case streamChunkMsg:
+		if msg.execID != "" && m.runningID == "" {
+			m.runningID = msg.execID
+			m.refreshExecTable()
+		}
+		if msg.data != "" {
+			if m.out.Len() > 0 {
+				m.out.WriteString("\n")
+			}
+			m.out.WriteString(msg.data)
+		}
+		done := false
+		switch {
+		case msg.err != nil:
+			if msg.err != io.EOF {
+				m.err = fmt.Sprintf("stream: %v", msg.err)
+			}
+			done = true
+		case msg.kind == pb.ExecuteStreamResponse_STREAM_TYPE_COMPLETE:
+			m.final = msg.final
+			done = true
+		case msg.kind == pb.ExecuteStreamResponse_STREAM_TYPE_ERROR:
+			m.err = msg.data
+		}
+		if done {
+			m.finishRun()
+			return m, nil
+		}
+		return m, recvChunk(m.stream)
+
+	case execResultMsg:
+		m.running = false
+		if msg.err != nil {
+			m.err = fmt.Sprintf("execute: %v", msg.err)
+			m.status = "failed"
+			return m, nil
+		}
+		m.err = ""
+		m.runningID = msg.executionID
+		m.final = msg.result
+		if msg.result != nil {
+			m.out.Reset()
+			m.out.WriteString(msg.result.GetOutput())
+		}
+		m.status = "done"
+		m.refreshExecTable()
+		return m, m.refresh()
+
+	case execCancelResultMsg:
+		if msg.err != nil {
+			m.err = fmt.Sprintf("cancel %s: %v", msg.id, msg.err)
+		} else {
+			m.err = ""
+			m.status = fmt.Sprintf("cancelled %s", truncate(msg.id, 12))
+		}
+		if msg.id == m.runningID {
+			m.finishRun()
+		}
+		return m, m.refresh()
+
+	case tea.KeyMsg:
+		return m.handleKey(msg)
+	}
+
+	return m, nil
+}
+
+func (m *execModel) finishRun() {
+	m.running = false
+	m.runningID = ""
+	m.runningLabel = ""
+	if m.streamCancel != nil {
+		m.streamCancel()
+		m.streamCancel = nil
+	}
+	if m.final != nil {
+		m.status = fmt.Sprintf("%s  (%s, %d bytes)",
+			m.final.GetStatus().String(),
+			formatDuration(m.final.GetExecutionTime()),
+			len(m.final.GetOutput()))
+	}
+}
+
+func (m execModel) handleKey(msg tea.KeyMsg) (execModel, tea.Cmd) {
+	switch msg.String() {
+	case "ctrl+m":
+		m.mode = (m.mode + 1) % 4
+		m.focus = 0
+		m.applyFocus()
+		return m, nil
+	case "ctrl+e":
+		return m.startRun()
+	case "tab":
+		m.focus = (m.focus + 1) % m.fieldCount()
+		m.applyFocus()
+		return m, nil
+	case "shift+tab":
+		m.focus = (m.focus - 1 + m.fieldCount()) % m.fieldCount()
+		m.applyFocus()
+		return m, nil
+	case "esc":
+		m.err = ""
+		m.status = ""
+	}
+
+	// Exec-list zone: navigation + cancel.
+	if m.fieldAt(m.focus) == fkExecTbl {
+		switch msg.String() {
+		case "up", "down":
+			var cmd tea.Cmd
+			m.execTbl, cmd = m.execTbl.Update(msg)
+			return m, cmd
+		case "c":
+			if id := m.selectedExecID(); id != "" {
+				id := id
+				m.confirm = m.confirm.ask(fmt.Sprintf("Cancel execution %s?", truncate(id, 16)), func() tea.Cmd {
+					return m.cancelCmd(id, false)
+				})
+			}
+			return m, nil
+		case "C":
+			if id := m.selectedExecID(); id != "" {
+				id := id
+				m.confirm = m.confirm.ask(fmt.Sprintf("FORCE cancel %s? (resets the VM)", truncate(id, 16)), func() tea.Cmd {
+					return m.cancelCmd(id, true)
+				})
+			}
+			return m, nil
+		}
+		return m, nil
+	}
+
+	// Script-picker table zone (loaded mode): navigate.
+	if m.fieldAt(m.focus) == fkScriptTbl {
+		if msg.String() == "up" || msg.String() == "down" {
+			var cmd tea.Cmd
+			m.scriptTbl, cmd = m.scriptTbl.Update(msg)
+			return m, cmd
+		}
+		return m, nil
+	}
+
+	// Text field zones: route keystrokes to the focused input.
+	var cmd tea.Cmd
+	switch m.fieldAt(m.focus) {
+	case fkName:
+		m.nameIn, cmd = m.nameIn.Update(msg)
+	case fkFn:
+		m.fnIn, cmd = m.fnIn.Update(msg)
+	case fkArgs:
+		m.argsIn, cmd = m.argsIn.Update(msg)
+	case fkSrc:
+		m.srcArea, cmd = m.srcArea.Update(msg)
+	case fkPath:
+		m.pathIn, cmd = m.pathIn.Update(msg)
+	}
+	return m, cmd
+}
+
+func (m execModel) selectedExecID() string {
+	row := m.execTbl.SelectedRow()
+	if len(row) == 0 {
+		return ""
+	}
+	return row[0]
+}
+
+// buildRequest assembles an ExecuteRequest from the active input method. If a
+// function name is set it returns useStream=false because the server's stream
+// path ignores FunctionName (function calls must use the sync Execute RPC).
+func (m execModel) buildRequest() (req *pb.ExecuteRequest, label string, useStream bool, verr string) {
+	fn := strings.TrimSpace(m.fnIn.Value())
+	args := joinArgs(m.argsIn.Value())
+	switch m.mode {
+	case execLoaded:
+		row := m.scriptTbl.SelectedRow()
+		if len(row) == 0 {
+			return nil, "", false, "no script selected"
+		}
+		name := row[0]
+		return &pb.ExecuteRequest{ScriptName: name, FunctionName: fn, Args: args}, name, fn == "", ""
+	case execInline:
+		src := m.srcArea.Value()
+		if strings.TrimSpace(src) == "" {
+			return nil, "", false, "no source entered"
+		}
+		return &pb.ExecuteRequest{Source: src, FunctionName: fn, Args: args}, "inline", fn == "", ""
+	case execFile:
+		path := strings.TrimSpace(m.pathIn.Value())
+		if path == "" {
+			return nil, "", false, "no file path"
+		}
+		b, err := os.ReadFile(path)
+		if err != nil {
+			return nil, "", false, fmt.Sprintf("read %q: %v", path, err)
+		}
+		return &pb.ExecuteRequest{Source: string(b), FunctionName: fn, Args: args}, path, fn == "", ""
+	case execNamed:
+		name := strings.TrimSpace(m.nameIn.Value())
+		if name == "" {
+			return nil, "", false, "no script name"
+		}
+		return &pb.ExecuteRequest{ScriptName: name, FunctionName: fn, Args: args}, name, fn == "", ""
+	}
+	return nil, "", false, "unknown mode"
+}
+
+func (m execModel) startRun() (execModel, tea.Cmd) {
+	if m.running {
+		m.err = "a run is already in progress; cancel it first"
+		return m, nil
+	}
+	req, label, useStream, verr := m.buildRequest()
+	if req == nil {
+		m.err = verr
+		return m, nil
+	}
+	m.err = ""
+	m.out.Reset()
+	m.final = nil
+	m.status = "starting..."
+	return m, m.runCmd(req, label, useStream)
+}
+
+func (m execModel) runCmd(req *pb.ExecuteRequest, label string, useStream bool) tea.Cmd {
+	svc := m.exec
+	if useStream {
+		return func() tea.Msg {
+			ctx, cancel := context.WithCancel(context.Background())
+			stream, err := svc.ExecuteStream(ctx, req)
+			if err != nil {
+				cancel()
+				return streamReadyMsg{err: err, label: label}
+			}
+			return streamReadyMsg{stream: stream, cancel: cancel, label: label}
+		}
+	}
+	return func() tea.Msg {
+		ctx, cancel := context.WithTimeout(context.Background(), executeTimeout())
+		defer cancel()
+		resp, err := svc.Execute(ctx, req)
+		if err != nil {
+			return execResultMsg{label: label, err: err}
+		}
+		return execResultMsg{executionID: resp.GetExecutionId(), label: label, result: resp.GetResult()}
+	}
+}
+
+func recvChunk(stream pb.ExecutionService_ExecuteStreamClient) tea.Cmd {
+	if stream == nil {
+		return nil
+	}
+	return func() tea.Msg {
+		chunk, err := stream.Recv()
+		if err != nil {
+			return streamChunkMsg{err: err}
+		}
+		return streamChunkMsg{
+			execID: chunk.GetMetadata()["execution_id"],
+			kind:   chunk.GetType(),
+			data:   chunk.GetData(),
+			final:  chunk.GetFinalResult(),
+		}
+	}
+}
+
+func (m execModel) cancelCmd(id string, force bool) tea.Cmd {
+	svc := m.exec
+	return func() tea.Msg {
+		ctx, cancel := callCtx()
+		defer cancel()
+		_, err := svc.CancelExecution(ctx, &pb.CancelExecutionRequest{ExecutionId: id, Force: force})
+		return execCancelResultMsg{id: id, force: force, err: err}
+	}
+}
+
+func (m *execModel) refreshExecTable() {
+	rows := make([]table.Row, 0, len(m.execs)+1)
+	if m.running {
+		rows = append(rows, table.Row{m.runningID, truncate(m.runningLabel, 18), "RUNNING", "-", "-"})
+	}
+	for _, e := range m.execs {
+		rows = append(rows, table.Row{
+			truncate(e.GetExecutionId(), 20),
+			truncate(e.GetScriptName(), 18),
+			execStatusShort(e.GetStatus()),
+			formatDuration(e.GetDuration()),
+			boolMark(e.GetSucceeded()),
+		})
+	}
+	m.execTbl.SetRows(rows)
+}
+
+func (m execModel) View(width, height int) string {
+	var b strings.Builder
+	b.WriteString(headerStyle.Width(70).Render(fmt.Sprintf("Execute  [mode: %s]  (ctrl+m cycle, ctrl+e run)", m.mode)))
+	b.WriteString("\n\n")
+	b.WriteString(m.renderForm(width))
+	b.WriteString("\n\n")
+
+	b.WriteString(headerStyle.Width(70).Render("Output"))
+	b.WriteString("\n")
+	m.viewport.SetContent(m.outputContent())
+	m.viewport.Width = clampInt(width, 40, 120)
+	m.viewport.Height = 8
+	b.WriteString(m.viewport.View())
+	if m.status != "" {
+		b.WriteString("\n")
+		b.WriteString(labelStyle.Render("  status: "))
+		b.WriteString(valueStyle.Render(m.status))
+	}
+
+	b.WriteString("\n\n")
+	b.WriteString(headerStyle.Width(70).Render(fmt.Sprintf("Executions (%d)", len(m.execs))))
+	b.WriteString("\n\n")
+	if len(m.execs) == 0 && !m.running {
+		b.WriteString(emptyStyle.Render("  No executions yet"))
+	} else {
+		b.WriteString(m.execTbl.View())
+		b.WriteString("\n")
+		focused := m.fieldAt(m.focus) == fkExecTbl
+		hint := "  [tab] focus exec list to cancel"
+		if focused {
+			hint = "  [c] cancel  [C] force cancel  [↑/↓] select"
+		}
+		b.WriteString(hintStyle.Render(hint))
+	}
+
+	if m.err != "" {
+		b.WriteString("\n\n")
+		b.WriteString(errorStyle.Render("  ⚠ " + m.err))
+	}
+	if m.confirm.active() {
+		b.WriteString("\n\n")
+		b.WriteString(renderConfirmBox(m.confirm.prompt, width))
+	}
+	return b.String()
+}
+
+func (m execModel) outputContent() string {
+	var s strings.Builder
+	s.WriteString(m.out.String())
+	if m.final != nil && m.final.GetError() != "" {
+		if s.Len() > 0 {
+			s.WriteString("\n")
+		}
+		s.WriteString(errorStyle.Render("[error] " + m.final.GetError()))
+	}
+	return s.String()
+}
+
+func (m execModel) renderForm(width int) string {
+	var b strings.Builder
+	marker := func(on bool) string {
+		if on {
+			return lipgloss.NewStyle().Foreground(lipgloss.Color("#7D56F4")).Render("▸ ")
+		}
+		return lipgloss.NewStyle().Foreground(lipgloss.Color("#555555")).Render("  ")
+	}
+	label := lipgloss.NewStyle().Foreground(lipgloss.Color("#888888"))
+
+	switch m.mode {
+	case execLoaded:
+		b.WriteString(marker(m.fieldAt(m.focus) == fkScriptTbl))
+		b.WriteString(label.Render("Script:"))
+		b.WriteString("\n")
+		b.WriteString(m.scriptTbl.View())
+		b.WriteString("\n")
+		b.WriteString(marker(m.fieldAt(m.focus) == fkFn))
+		b.WriteString(label.Render("Function: "))
+		b.WriteString(m.fnIn.View())
+		b.WriteString("\n")
+		b.WriteString(marker(m.fieldAt(m.focus) == fkArgs))
+		b.WriteString(label.Render("Args: "))
+		b.WriteString(m.argsIn.View())
+	case execInline:
+		b.WriteString(marker(m.fieldAt(m.focus) == fkSrc))
+		b.WriteString(label.Render("Source:"))
+		b.WriteString("\n")
+		b.WriteString(m.srcArea.View())
+	case execFile:
+		b.WriteString(marker(m.fieldAt(m.focus) == fkPath))
+		b.WriteString(label.Render("Path: "))
+		b.WriteString(m.pathIn.View())
+	case execNamed:
+		b.WriteString(marker(m.fieldAt(m.focus) == fkName))
+		b.WriteString(label.Render("Name: "))
+		b.WriteString(m.nameIn.View())
+		b.WriteString("\n")
+		b.WriteString(marker(m.fieldAt(m.focus) == fkFn))
+		b.WriteString(label.Render("Function: "))
+		b.WriteString(m.fnIn.View())
+		b.WriteString("\n")
+		b.WriteString(marker(m.fieldAt(m.focus) == fkArgs))
+		b.WriteString(label.Render("Args: "))
+		b.WriteString(m.argsIn.View())
+	}
+	return b.String()
+}
+
+func scriptNameRows(scripts []*pb.ScriptInfo) []table.Row {
+	rows := make([]table.Row, 0, len(scripts))
+	for _, s := range scripts {
+		rows = append(rows, table.Row{s.GetName()})
+	}
+	return rows
+}
+
+func execStatusShort(s pb.ExecutionStatus) string {
+	switch s {
+	case pb.ExecutionStatus_EXECUTION_STATUS_PENDING:
+		return "PENDING"
+	case pb.ExecutionStatus_EXECUTION_STATUS_RUNNING:
+		return "RUNNING"
+	case pb.ExecutionStatus_EXECUTION_STATUS_COMPLETED:
+		return "DONE"
+	case pb.ExecutionStatus_EXECUTION_STATUS_FAILED:
+		return "FAILED"
+	case pb.ExecutionStatus_EXECUTION_STATUS_CANCELLED:
+		return "CANCELLED"
+	case pb.ExecutionStatus_EXECUTION_STATUS_TIMEOUT:
+		return "TIMEOUT"
+	}
+	return s.String()
+}
+
+func clampInt(v, lo, hi int) int {
+	if v < lo {
+		return lo
+	}
+	if v > hi {
+		return hi
+	}
+	return v
+}
+
+// executeTimeout is the deadline for a synchronous Execute call. Generous so
+// long-but-finite function calls complete.
+func executeTimeout() time.Duration {
+	return 60 * time.Second
+}

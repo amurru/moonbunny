@@ -852,6 +852,18 @@ func (s *Server) ExecuteStream(req *pb.ExecuteRequest, stream pb.ExecutionServic
 		s.activeMu.Unlock()
 	}()
 
+	// Announce the execution id first so clients (e.g. the admin TUI) can cancel
+	// this streaming run via CancelExecution. The metadata field already exists
+	// on ExecuteStreamResponse; clients that ignore it are unaffected.
+	if err := stream.Send(&pb.ExecuteStreamResponse{
+		Type:      pb.ExecuteStreamResponse_STREAM_TYPE_STATUS,
+		Data:      "started",
+		Timestamp: timestamppb.Now(),
+		Metadata:  map[string]string{"execution_id": execID},
+	}); err != nil {
+		return err
+	}
+
 	go func() {
 		defer close(ae.done)
 		out, err := s.engine.Execute(ctx, source)

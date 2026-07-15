@@ -43,9 +43,28 @@ type Server struct {
 }
 
 type Command struct {
-	ID     string                 `json:"id"`
+	ID     json.RawMessage        `json:"id"`
 	Method string                 `json:"method"`
 	Params map[string]interface{} `json:"params"`
+}
+
+func rpcResponse(id json.RawMessage, result interface{}) map[string]interface{} {
+	return map[string]interface{}{
+		"jsonrpc": "2.0",
+		"id":      id,
+		"result":  result,
+	}
+}
+
+func rpcError(id json.RawMessage, code int, message string) map[string]interface{} {
+	return map[string]interface{}{
+		"jsonrpc": "2.0",
+		"id":      id,
+		"error": map[string]interface{}{
+			"code":    code,
+			"message": message,
+		},
+	}
 }
 
 func NewServer(cfg *config.Config, registry ToolRegistry) (*Server, error) {
@@ -144,7 +163,10 @@ func (s *Server) handleRPC(w http.ResponseWriter, r *http.Request) {
 
 	var cmd Command
 	if err := json.NewDecoder(r.Body).Decode(&cmd); err != nil {
-		http.Error(w, "Invalid JSON", http.StatusBadRequest)
+		resp := rpcError(nil, -32700, "Parse error")
+		data, _ := json.Marshal(resp)
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(data)
 		return
 	}
 
@@ -158,7 +180,7 @@ func (s *Server) handleRPC(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleCommand(cmd *Command) map[string]interface{} {
 	switch cmd.Method {
 	case "initialize":
-		return map[string]interface{}{
+		return rpcResponse(cmd.ID, map[string]interface{}{
 			"protocolVersion": "2024-11-05",
 			"capabilities": map[string]interface{}{
 				"tools":     map[string]interface{}{"listChanged": false},
@@ -169,17 +191,17 @@ func (s *Server) handleCommand(cmd *Command) map[string]interface{} {
 				"name":    "moonbunny",
 				"version": "0.1.0",
 			},
-		}
+		})
 	case "tools/list":
-		return map[string]interface{}{
+		return rpcResponse(cmd.ID, map[string]interface{}{
 			"tools": s.listTools(),
-		}
+		})
 	case "tools/call":
-		return s.callTool(cmd.Params)
+		return rpcResponse(cmd.ID, s.callTool(cmd.Params))
 	case "tools/cancel":
-		return s.cancelTool(cmd.Params)
+		return rpcResponse(cmd.ID, s.cancelTool(cmd.Params))
 	default:
-		return map[string]interface{}{"error": "unknown method: " + cmd.Method}
+		return rpcError(cmd.ID, -32601, "Method not found: "+cmd.Method)
 	}
 }
 
@@ -237,29 +259,48 @@ func parseInputSchema(stored string) interface{} {
 	return map[string]interface{}{"type": "object"}
 }
 
-// callTool runs the tools/call method. If params carries a registered tool
-// "name", it is routed to the registry; otherwise the "source" parameter runs
-// inline Lua. Execution errors are returned as a result with isError=true (per
-// MCP); missing/invalid parameters are returned as a protocol error.
+// callTool runs the tools/call method. A request that names a registered tool
+// is routed to the registry; everything else runs inline Lua via the built-in
+// execute_lua. The built-in is deliberately not registered, so it always
+// reaches the inline path - even when a registry is wired. That is what makes
+// execute_lua callable through a standard MCP client, which sends the tool name
+// it discovered from tools/list.
+//
+// Execution errors are returned as a result with isError=true (per MCP);
+// missing/invalid parameters are returned as a protocol error. Source and
+// timeout may arrive either at the top level of params (legacy callers) or
+// nested under "arguments" (standard MCP clients).
 func (s *Server) callTool(params map[string]interface{}) map[string]interface{} {
-	if name, _ := params["name"].(string); name != "" && s.registry != nil {
-		args := toStringMap(params["arguments"])
-		result, err := s.registry.CallRegisteredTool(name, args)
-		text := result
-		isError := false
-		if err != nil {
-			text = err.Error()
-			isError = true
+	name, _ := params["name"].(string)
+
+	// A registered tool name is forwarded to the registry. The built-in
+	// execute_lua is not registered, so it skips this branch and runs inline.
+	if name != "" && s.registry != nil {
+		if _, _, ok := s.registry.RegisteredTool(name); ok {
+			args := toStringMap(params["arguments"])
+			result, err := s.registry.CallRegisteredTool(name, args)
+			text := result
+			isError := false
+			if err != nil {
+				text = err.Error()
+				isError = true
+			}
+			return map[string]interface{}{
+				"content": []interface{}{
+					map[string]interface{}{"type": "text", "text": text},
+				},
+				"isError": isError,
+			}
 		}
-		return map[string]interface{}{
-			"content": []interface{}{
-				map[string]interface{}{"type": "text", "text": text},
-			},
-			"isError": isError,
+		if name != "execute_lua" {
+			return map[string]interface{}{"error": fmt.Sprintf("tool %q not found", name)}
 		}
 	}
 
-	source, _ := params["source"].(string)
+	// Built-in execute_lua. Source/timeout may be top-level (legacy) or nested
+	// under "arguments" (standard MCP).
+	args, _ := params["arguments"].(map[string]interface{})
+	source := stringParam(params, args, "source")
 	if source == "" {
 		return map[string]interface{}{"error": "missing or empty 'source' parameter"}
 	}
@@ -267,7 +308,7 @@ func (s *Server) callTool(params map[string]interface{}) map[string]interface{} 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	if timeoutSecs, ok := params["timeout"].(float64); ok && timeoutSecs > 0 {
+	if timeoutSecs := numberParam(params, args, "timeout"); timeoutSecs > 0 {
 		ctx, cancel = context.WithTimeout(context.Background(), time.Duration(timeoutSecs*float64(time.Second)))
 		defer cancel()
 	}
@@ -343,4 +384,29 @@ func toStringMap(v interface{}) map[string]string {
 		out[k] = fmt.Sprintf("%v", val)
 	}
 	return out
+}
+
+// stringParam reads a string value from the top-level params, falling back to
+// the nested arguments map (where standard MCP clients place it). Returns "" if
+// absent.
+func stringParam(params, args map[string]interface{}, key string) string {
+	if v, ok := params[key].(string); ok && v != "" {
+		return v
+	}
+	if v, ok := args[key].(string); ok {
+		return v
+	}
+	return ""
+}
+
+// numberParam reads a numeric value from the top-level params, falling back to
+// the nested arguments map. Returns 0 when absent or non-numeric.
+func numberParam(params, args map[string]interface{}, key string) float64 {
+	if v, ok := params[key].(float64); ok {
+		return v
+	}
+	if v, ok := args[key].(float64); ok {
+		return v
+	}
+	return 0
 }

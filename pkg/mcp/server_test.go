@@ -43,11 +43,19 @@ func call(t *testing.T, srv *Server, cmd Command) map[string]interface{} {
 	}
 	defer func() { _ = resp.Body.Close() }()
 
-	var out map[string]interface{}
-	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+	var envelope map[string]interface{}
+	if err := json.NewDecoder(resp.Body).Decode(&envelope); err != nil {
 		t.Fatalf("decode response: %v", err)
 	}
-	return out
+	if result, ok := envelope["result"]; ok {
+		if m, ok := result.(map[string]interface{}); ok {
+			return m
+		}
+	}
+	if rpcErr, ok := envelope["error"].(map[string]interface{}); ok {
+		return map[string]interface{}{"error": rpcErr["message"]}
+	}
+	return envelope
 }
 
 func TestInitialize(t *testing.T) {
@@ -251,6 +259,82 @@ func TestToolsCallByNameError(t *testing.T) {
 	}
 }
 
+// Regression: when a registry is wired, calling the built-in execute_lua by
+// name (as a standard MCP client does after tools/list) must run inline Lua,
+// not be forwarded to the registry - which previously returned NotFound.
+func TestToolsCallExecuteLuaByNameWithRegistry(t *testing.T) {
+	reg := &stubRegistry{descs: map[string]string{"greet": "say hi"}}
+	srv := newTestServerWithRegistry(t, reg)
+
+	out := call(t, srv, Command{
+		Method: "tools/call",
+		Params: map[string]interface{}{
+			"name":      "execute_lua",
+			"arguments": map[string]interface{}{"source": `print("hi")`},
+		},
+	})
+
+	if reg.called != "" {
+		t.Fatalf("registry should not be invoked for execute_lua, called=%q", reg.called)
+	}
+	content, ok := out["content"].([]interface{})
+	if !ok || len(content) != 1 {
+		t.Fatalf("unexpected content: %v", out["content"])
+	}
+	entry := content[0].(map[string]interface{})
+	if entry["text"] != "hi\n" {
+		t.Fatalf("text = %q", entry["text"])
+	}
+	if out["isError"] != false {
+		t.Fatalf("expected isError=false, got %v", out["isError"])
+	}
+}
+
+// Standard MCP clients nest source/timeout under "arguments"; the server must
+// read them from there, not only from the top-level params.
+func TestToolsCallSourceNestedInArguments(t *testing.T) {
+	srv := newTestServer(t)
+	out := call(t, srv, Command{
+		Method: "tools/call",
+		Params: map[string]interface{}{
+			"arguments": map[string]interface{}{"source": `print(21 * 2)`},
+		},
+	})
+	content, ok := out["content"].([]interface{})
+	if !ok || len(content) != 1 {
+		t.Fatalf("unexpected content: %v", out["content"])
+	}
+	entry := content[0].(map[string]interface{})
+	if entry["text"] != "42\n" {
+		t.Fatalf("text = %q, want %q", entry["text"], "42\n")
+	}
+	if out["isError"] != false {
+		t.Fatalf("expected isError=false, got %v", out["isError"])
+	}
+}
+
+// An unknown tool name with a registry wired must report "not found" rather
+// than silently running (or failing on) inline Lua.
+func TestToolsCallUnknownToolWithRegistry(t *testing.T) {
+	reg := &stubRegistry{descs: map[string]string{"greet": "say hi"}}
+	srv := newTestServerWithRegistry(t, reg)
+
+	out := call(t, srv, Command{
+		Method: "tools/call",
+		Params: map[string]interface{}{
+			"name":      "nope",
+			"arguments": map[string]interface{}{},
+		},
+	})
+	if out["error"] == nil || out["error"] == "" {
+		t.Fatalf("expected protocol error for unknown tool, got %v", out)
+	}
+	errStr, ok := out["error"].(string)
+	if !ok || !strings.Contains(errStr, "not found") {
+		t.Fatalf("expected 'not found' error, got %q", errStr)
+	}
+}
+
 // A nil registry must keep the legacy execute_lua-only behavior intact.
 func TestToolsListNilRegistry(t *testing.T) {
 	srv := newTestServer(t) // nil registry
@@ -341,7 +425,13 @@ func TestToolsCancelIntegration(t *testing.T) {
 			return
 		}
 		defer func() { _ = resp.Body.Close() }()
-		callErr = json.NewDecoder(resp.Body).Decode(&callOut)
+		var envelope map[string]interface{}
+		callErr = json.NewDecoder(resp.Body).Decode(&envelope)
+		if callErr == nil {
+			if result, ok := envelope["result"].(map[string]interface{}); ok {
+				callOut = result
+			}
+		}
 	}()
 
 	var execID string
@@ -374,9 +464,12 @@ func TestToolsCancelIntegration(t *testing.T) {
 	}
 	defer func() { _ = cancelResp.Body.Close() }()
 
-	var cancelOut map[string]interface{}
-	if err := json.NewDecoder(cancelResp.Body).Decode(&cancelOut); err != nil {
+	var cancelResult map[string]interface{}
+	if err := json.NewDecoder(cancelResp.Body).Decode(&cancelResult); err != nil {
 		t.Fatalf("decode cancel response: %v", err)
+	}
+	if r, ok := cancelResult["result"].(map[string]interface{}); ok {
+		cancelResult = r
 	}
 
 	wg.Wait()
@@ -388,13 +481,13 @@ func TestToolsCancelIntegration(t *testing.T) {
 		t.Fatalf("expected isError=true on call after cancel, got %v", callOut)
 	}
 
-	cancelContent := cancelOut["content"].([]interface{})
+	cancelContent := cancelResult["content"].([]interface{})
 	cancelText := cancelContent[0].(map[string]interface{})["text"].(string)
 	if cancelText != "execution cancelled" {
 		t.Fatalf("unexpected cancel message: %q", cancelText)
 	}
-	if cancelOut["isError"] != false {
-		t.Fatalf("expected isError=false on cancel response, got %v", cancelOut)
+	if cancelResult["isError"] != false {
+		t.Fatalf("expected isError=false on cancel response, got %v", cancelResult)
 	}
 }
 
@@ -455,7 +548,7 @@ func TestHandleInitializeServerInfo(t *testing.T) {
 
 func TestHandleToolsListWithRegisteredTools(t *testing.T) {
 	reg := &stubRegistry{
-		descs:  map[string]string{"search": "search the web", "fetch": "fetch a URL"},
+		descs: map[string]string{"search": "search the web", "fetch": "fetch a URL"},
 		schema: map[string]string{
 			"search": `{"type":"object","properties":{"q":{"type":"string"}}}`,
 			"fetch":  `{"type":"object","properties":{"url":{"type":"string"}}}`,
@@ -539,8 +632,16 @@ func TestHandleToolsCallInvalidRequest(t *testing.T) {
 	}
 	defer func() { _ = resp.Body.Close() }()
 
-	if resp.StatusCode != http.StatusBadRequest {
-		t.Fatalf("expected status 400, got %d", resp.StatusCode)
+	var out map[string]interface{}
+	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+		t.Fatalf("decode response: %v", err)
+	}
+	rpcErr, ok := out["error"].(map[string]interface{})
+	if !ok {
+		t.Fatalf("expected JSON-RPC error, got %v", out)
+	}
+	if rpcErr["code"] != float64(-32700) {
+		t.Fatalf("expected parse error code -32700, got %v", rpcErr["code"])
 	}
 }
 
@@ -567,9 +668,13 @@ func TestHandleToolsCallMissingMethod(t *testing.T) {
 	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
 		t.Fatalf("decode response: %v", err)
 	}
-	errVal, ok := out["error"].(string)
-	if !ok || !strings.Contains(errVal, "unknown method") {
-		t.Fatalf("expected 'unknown method' error, got %v", out)
+	rpcErr, ok := out["error"].(map[string]interface{})
+	if !ok {
+		t.Fatalf("expected JSON-RPC error, got %v", out)
+	}
+	msg, _ := rpcErr["message"].(string)
+	if !strings.Contains(msg, "Method not found") {
+		t.Fatalf("expected 'Method not found' error, got %q", msg)
 	}
 }
 
@@ -767,8 +872,16 @@ func TestHandleRPCInvalidJSON(t *testing.T) {
 	}
 	defer func() { _ = resp.Body.Close() }()
 
-	if resp.StatusCode != http.StatusBadRequest {
-		t.Fatalf("expected 400, got %d", resp.StatusCode)
+	var out map[string]interface{}
+	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+		t.Fatalf("decode response: %v", err)
+	}
+	rpcErr, ok := out["error"].(map[string]interface{})
+	if !ok {
+		t.Fatalf("expected JSON-RPC error, got %v", out)
+	}
+	if rpcErr["code"] != float64(-32700) {
+		t.Fatalf("expected parse error code -32700, got %v", rpcErr["code"])
 	}
 }
 

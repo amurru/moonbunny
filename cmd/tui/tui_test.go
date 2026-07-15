@@ -267,3 +267,32 @@ func TestExecBuildRequest(t *testing.T) {
 		t.Fatal("expected verr for missing file")
 	}
 }
+
+func TestExecLayoutReading(t *testing.T) {
+	lo := computeExecLayout(100, 30, false, false)
+	if lo.mid != 28 || lo.barH != 1 || lo.outputH != 27 || lo.outputW != 100 || lo.inputW != 0 || lo.historyH != 0 {
+		t.Fatalf("reading layout mismatch: %+v", lo)
+	}
+}
+
+func TestExecLayoutEditing(t *testing.T) {
+	lo := computeExecLayout(100, 30, true, false)
+	if lo.inputW != 40 || lo.outputW != 59 || lo.outputH != 28 || lo.barH != 0 || lo.paneH != 28 {
+		t.Fatalf("editing layout mismatch: %+v", lo)
+	}
+}
+
+func TestExecLayoutHistoryOpen(t *testing.T) {
+	lo := computeExecLayout(100, 30, false, true)
+	if lo.historyH != 11 || lo.paneH != 17 || lo.outputH != 16 {
+		t.Fatalf("history-open layout mismatch: %+v", lo)
+	}
+}
+
+func TestExecLayoutMinSize(t *testing.T) {
+	// 80x24 with history open: output must stay >= 4 rows and nothing negative.
+	lo := computeExecLayout(80, 24, false, true)
+	if lo.historyH != 9 || lo.outputH < 4 || lo.outputH != 12 {
+		t.Fatalf("min-size layout mismatch: %+v", lo)
+	}
+}

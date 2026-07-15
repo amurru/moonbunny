@@ -43,6 +43,15 @@ func (e execMode) String() string {
 	return "?"
 }
 
+// focusZone identifies which region of the Execute screen owns key input.
+type focusZone int
+
+const (
+	zoneOutput focusZone = iota // default: reading streamed output
+	zoneForm                    // editing the input form (side-by-side split)
+	zoneHistory                 // run-history panel (cancel/force-cancel)
+)
+
 // fieldKind identifies which widget is at a focus index for the active mode.
 type fieldKind int
 
@@ -71,6 +80,10 @@ type execModel struct {
 	srcArea    textarea.Model
 	pathIn     textinput.Model
 	focus      int
+
+	zone        focusZone
+	historyOpen bool
+	follow      bool
 
 	// out accumulates streamed execution output. It is a pointer so copying
 	// execModel (Update uses value receivers throughout) does not trip
@@ -163,7 +176,8 @@ func newExecModel(exec pb.ExecutionServiceClient, scripts pb.ScriptServiceClient
 		scriptTbl: st, execTbl: et,
 		nameIn: name, fnIn: fn, argsIn: args, srcArea: src, pathIn: path,
 		viewport: vp,
-		out:      &strings.Builder{},
+		out:     &strings.Builder{},
+		follow:  true,
 	}
 }
 
@@ -749,4 +763,65 @@ func clampInt(v, lo, hi int) int {
 // long-but-finite function calls complete.
 func executeTimeout() time.Duration {
 	return 60 * time.Second
+}
+
+// execLayout holds computed region sizes for the Execute screen, derived from
+// the terminal dimensions and the current focus/history state.
+type execLayout struct {
+	mid      int // middle budget = height - header(1) - status(1)
+	historyH int // 0 when the history panel is closed
+	paneH    int // height shared by output and (when editing) the form pane
+	barH     int // 1 in reading mode (collapsed bar), 0 when editing
+	outputH  int // output viewport height
+	inputW   int // form pane width when editing
+	outputW  int // output viewport width
+}
+
+// computeExecLayout derives region sizes for the Execute screen. editing true
+// means the form is focused (side-by-side split); historyOpen true shows the
+// run-history panel at the bottom. All values are clamped to be non-negative.
+func computeExecLayout(w, h int, editing, historyOpen bool) execLayout {
+	const headerH, statusH = 1, 1
+	lo := execLayout{}
+
+	mid := h - headerH - statusH
+	if mid < 0 {
+		mid = 0
+	}
+	lo.mid = mid
+
+	if historyOpen {
+		lo.historyH = clampInt((h*38+50)/100, 6, 14) // ~38% of height, rounded
+		if lo.historyH > mid {
+			lo.historyH = mid
+		}
+	}
+	lo.paneH = mid - lo.historyH
+	if lo.paneH < 0 {
+		lo.paneH = 0
+	}
+
+	if editing {
+		lo.barH = 0
+		lo.outputH = lo.paneH
+		lo.inputW = clampInt((w*40+50)/100, 34, 64) // ~40% of width, rounded
+		if lo.inputW > w-1 {
+			lo.inputW = w - 1
+		}
+		if lo.inputW < 0 {
+			lo.inputW = 0
+		}
+		lo.outputW = w - lo.inputW - 1 // -1 for the divider column
+		if lo.outputW < 0 {
+			lo.outputW = 0
+		}
+	} else {
+		lo.barH = 1
+		lo.outputH = lo.paneH - 1 // -1 for the collapsed form bar
+		if lo.outputH < 0 {
+			lo.outputH = 0
+		}
+		lo.outputW = w
+	}
+	return lo
 }

@@ -118,6 +118,101 @@ func TestBoolMark(t *testing.T) {
 	}
 }
 
+// TestTickLoopDoesNotRescheduleOnDataMsg guards against the exponential
+// tick-growth leak: the poll loop must be driven by tickMsg alone. If the
+// dataMsg handler also re-armed the tick, every cycle doubled the number of
+// pending timers (and the in-flight gRPC calls they fire), exploding goroutines
+// and memory while connected.
+func TestTickLoopDoesNotRescheduleOnDataMsg(t *testing.T) {
+	m := newModel("localhost:50051")
+
+	// A successful fetch landing must update state without scheduling a tick.
+	_, cmd := m.Update(dataMsg{data: serverData{health: &pb.HealthResponse{}}})
+	if cmd != nil {
+		t.Fatalf("dataMsg must not reschedule the tick (causes exponential growth); got non-nil cmd: %T", cmd)
+	}
+}
+
+// TestTabRouting asserts the tab/shift+tab key collision is resolved: when
+// the active sub-model is in a field mode it owns the key to move between
+// fields; otherwise the key switches the top-level tab.
+func TestTabRouting(t *testing.T) {
+	// Scripts tab, load form closed -> tab switches the top-level tab.
+	m := newModel("localhost:50051")
+	m.activeTab = tabScripts
+	m.scriptsTab = newScriptsModel(nil)
+	next, _ := m.Update(tea.KeyMsg{Type: tea.KeyTab})
+	if got := next.(model).activeTab; got != tabExecutions {
+		t.Fatalf("form closed: tab should advance top-level tab to Executions; got %v", got)
+	}
+
+	// Scripts tab, load form open -> tab is delegated to the form (focus moves,
+	// top-level tab must not change).
+	m = newModel("localhost:50051")
+	m.activeTab = tabScripts
+	m.scriptsTab = newScriptsModel(nil)
+	m.scriptsTab.loadForm = true
+	m.scriptsTab.loadFocus = 0
+	next, _ = m.Update(tea.KeyMsg{Type: tea.KeyTab})
+	got := next.(model)
+	if got.activeTab != tabScripts {
+		t.Fatalf("form open: tab must stay on Scripts; got %v", got.activeTab)
+	}
+	if got.scriptsTab.loadFocus != 1 {
+		t.Fatalf("form open: tab should advance loadFocus 0->1; got %d", got.scriptsTab.loadFocus)
+	}
+
+	// Executions tab always owns tab (always renders a field form).
+	m = newModel("localhost:50051")
+	m.activeTab = tabExecutions
+	m.execTab = newExecModel(nil, nil)
+	m.execTab.focus = 0
+	next, _ = m.Update(tea.KeyMsg{Type: tea.KeyTab})
+	got = next.(model)
+	if got.activeTab != tabExecutions {
+		t.Fatalf("exec tab: tab must stay on Executions; got %v", got.activeTab)
+	}
+	if got.execTab.focus != 1 {
+		t.Fatalf("exec tab: tab should advance focus 0->1; got %d", got.execTab.focus)
+	}
+}
+
+// TestScriptsLoadFormFieldFocusLetsYouType guards against the value-receiver
+// focus bug: focusLoadField must actually focus the target field, otherwise the
+// unfocused textinput silently drops keystrokes (Name worked, Source/Path did
+// not after tabbing into them).
+func TestScriptsLoadFormFieldFocusLetsYouType(t *testing.T) {
+	m := newScriptsModel(nil)
+	m.loadForm = true
+	m.loadName.Focus() // form opens focused on Name
+
+	// Tab Name -> Source -> Path.
+	m, _ = m.Update(tea.KeyMsg{Type: tea.KeyTab})
+	m, _ = m.Update(tea.KeyMsg{Type: tea.KeyTab})
+	if m.loadFocus != 2 {
+		t.Fatalf("expected focus on Path (2); got %d", m.loadFocus)
+	}
+
+	// Typing must land in the Path field.
+	m, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'/'}})
+	if got := m.loadPath.Value(); got != "/" {
+		t.Fatalf("Path field should accept input when focused; got %q", got)
+	}
+}
+
+// TestExecStreamOutputAccumulatesAcrossChunks reproduces the panic where a
+// second streamed chunk tripped strings.Builder's copy check: each
+// value-receiver Update copied the non-zero Builder field, so WriteString
+// panicked. With out as a *strings.Builder the builder is shared, not copied.
+func TestExecStreamOutputAccumulatesAcrossChunks(t *testing.T) {
+	m := newExecModel(nil, nil)
+	m, _ = m.Update(streamChunkMsg{data: "line1"})
+	m, _ = m.Update(streamChunkMsg{data: "line2"})
+	if got := m.outputContent(); got != "line1\nline2" {
+		t.Fatalf("streamed output should accumulate as 'line1\\nline2'; got %q", got)
+	}
+}
+
 func TestExecBuildRequest(t *testing.T) {
 	m := newExecModel(nil, nil)
 

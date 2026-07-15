@@ -219,7 +219,10 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if msg.err != nil && msg.data.health == nil {
 			m.connected = false
 		}
-		return m, tickCmd()
+		// Do not reschedule here: tickMsg is the single owner of the periodic
+		// loop. Re-arming on every dataMsg doubled the pending-tick count each
+		// cycle, causing exponential goroutine/RPC growth while connected.
+		return m, nil
 
 	case tickMsg:
 		cmds := []tea.Cmd{tickCmd()}
@@ -246,11 +249,19 @@ func (m model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		fmt.Sscanf(msg.String(), "%d", &n)
 		m.activeTab = tab(n - 1)
 		return m, m.refreshActive()
-	case "tab":
-		m.activeTab = (m.activeTab + 1) % tab(len(tabLabels))
-		return m, m.refreshActive()
-	case "shift+tab":
-		m.activeTab = (m.activeTab + tab(len(tabLabels)) - 1) % tab(len(tabLabels))
+	case "tab", "shift+tab":
+		// A sub-model in a text-input/field mode owns tab/shift+tab to move
+		// between its fields. Only switch the top-level tab when nothing is
+		// capturing field navigation - otherwise this handler swallows the key
+		// before the form ever sees it.
+		if m.activeWantsTab() {
+			return m.delegate(msg)
+		}
+		if msg.String() == "tab" {
+			m.activeTab = (m.activeTab + 1) % tab(len(tabLabels))
+		} else {
+			m.activeTab = (m.activeTab + tab(len(tabLabels)) - 1) % tab(len(tabLabels))
+		}
 		return m, m.refreshActive()
 	}
 	return m.delegate(msg)
@@ -274,6 +285,21 @@ func (m model) delegate(msg tea.Msg) (model, tea.Cmd) {
 		return m, cmd
 	}
 	return m, nil
+}
+
+// activeWantsTab reports whether the active management tab is in a
+// text-input/field mode that should receive tab/shift+tab to move between
+// fields, instead of switching the top-level tab.
+func (m model) activeWantsTab() bool {
+	switch m.activeTab {
+	case tabScripts:
+		return m.scriptsTab.wantsTab()
+	case tabExecutions:
+		return m.execTab.wantsTab()
+	case tabVM:
+		return m.vmTab.wantsTab()
+	}
+	return false
 }
 
 func (m model) View() string {

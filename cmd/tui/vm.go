@@ -50,6 +50,9 @@ func (m vmModel) refresh() tea.Cmd {
 	}
 }
 
+// wantsTab is false: the VM tab is read-only and has no navigable fields.
+func (m vmModel) wantsTab() bool { return false }
+
 func (m vmModel) Update(msg tea.Msg) (vmModel, tea.Cmd) {
 	switch msg := msg.(type) {
 	case vmStatsMsg:

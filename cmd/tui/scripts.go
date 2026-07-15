@@ -99,6 +99,10 @@ func (m scriptsModel) selectedName() string {
 	return row[0]
 }
 
+// wantsTab reports whether this tab should capture tab/shift+tab for field
+// navigation: true only while the load form is open.
+func (m scriptsModel) wantsTab() bool { return m.loadForm }
+
 func (m scriptsModel) Update(msg tea.Msg) (scriptsModel, tea.Cmd) {
 	// Confirmation overlay intercepts y/n/esc first.
 	if m.confirm.active() {
@@ -243,7 +247,7 @@ func (m scriptsModel) updateLoadForm(msg tea.Msg) (scriptsModel, tea.Cmd) {
 	return m, cmd
 }
 
-func (m scriptsModel) focusLoadField() {
+func (m *scriptsModel) focusLoadField() {
 	m.loadName.Blur()
 	m.loadSource.Blur()
 	m.loadPath.Blur()

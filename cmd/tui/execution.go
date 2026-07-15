@@ -72,7 +72,10 @@ type execModel struct {
 	pathIn     textinput.Model
 	focus      int
 
-	out      strings.Builder
+	// out accumulates streamed execution output. It is a pointer so copying
+	// execModel (Update uses value receivers throughout) does not trip
+	// strings.Builder's copy check, which panicked on the second chunk.
+	out      *strings.Builder
 	viewport viewport.Model
 	status   string
 	final    *pb.ExecutionResult
@@ -160,6 +163,7 @@ func newExecModel(exec pb.ExecutionServiceClient, scripts pb.ScriptServiceClient
 		scriptTbl: st, execTbl: et,
 		nameIn: name, fnIn: fn, argsIn: args, srcArea: src, pathIn: path,
 		viewport: vp,
+		out:      &strings.Builder{},
 	}
 }
 
@@ -253,6 +257,11 @@ func (m *execModel) applyFocus() {
 		m.pathIn.Focus()
 	}
 }
+
+// wantsTab is always true: the Execute tab always renders an input form whose
+// fields (and the exec list) are navigated with tab/shift+tab. Use 1-6 to
+// switch top-level tabs from this tab.
+func (m execModel) wantsTab() bool { return true }
 
 func (m execModel) Update(msg tea.Msg) (execModel, tea.Cmd) {
 	if m.confirm.active() {

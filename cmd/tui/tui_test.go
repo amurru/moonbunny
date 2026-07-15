@@ -172,8 +172,8 @@ func TestTabRouting(t *testing.T) {
 	if got.activeTab != tabExecutions {
 		t.Fatalf("exec tab: tab must stay on Executions; got %v", got.activeTab)
 	}
-	if got.execTab.focus != 1 {
-		t.Fatalf("exec tab: tab should advance focus 0->1; got %d", got.execTab.focus)
+	if got.execTab.zone != zoneForm {
+		t.Fatalf("exec tab: tab should be delegated and enter the form zone; got %v", got.execTab.zone)
 	}
 }
 
@@ -294,5 +294,64 @@ func TestExecLayoutMinSize(t *testing.T) {
 	lo := computeExecLayout(80, 24, false, true)
 	if lo.historyH != 9 || lo.outputH < 4 || lo.outputH != 12 {
 		t.Fatalf("min-size layout mismatch: %+v", lo)
+	}
+}
+
+func TestExecZoneTransitions(t *testing.T) {
+	m := newExecModel(nil, nil)
+	m.zone = zoneOutput
+
+	// e / tab from output -> form.
+	m1, _ := m.Update(keyMsg("e"))
+	if m1.zone != zoneForm {
+		t.Fatalf("e should enter form zone; got %v", m1.zone)
+	}
+	m2, _ := m.Update(keyMsg("tab"))
+	if m2.zone != zoneForm {
+		t.Fatalf("tab from output should enter form zone; got %v", m2.zone)
+	}
+
+	// From form, esc -> output.
+	mf := newExecModel(nil, nil)
+	mf.zone = zoneForm
+	mf3, _ := mf.Update(keyMsg("esc"))
+	if mf3.zone != zoneOutput {
+		t.Fatalf("esc from form should return to output; got %v", mf3.zone)
+	}
+
+	// From form, tab still cycles internal fields (does not leave the zone).
+	mf = newExecModel(nil, nil)
+	mf.zone = zoneForm
+	mf.mode = execNamed
+	mf.applyFocus()
+	mf4, _ := mf.Update(keyMsg("tab"))
+	if mf4.zone != zoneForm || mf4.focus != 1 {
+		t.Fatalf("tab in form should cycle fields staying in zone; zone=%v focus=%d", mf4.zone, mf4.focus)
+	}
+
+	// From output, H opens history and focuses it.
+	mh := newExecModel(nil, nil)
+	mh.zone = zoneOutput
+	mh5, _ := mh.Update(keyMsg("H"))
+	if !mh5.historyOpen || mh5.zone != zoneHistory {
+		t.Fatalf("H should open history and focus it; open=%v zone=%v", mh5.historyOpen, mh5.zone)
+	}
+
+	// From history, H closes it and returns to output.
+	mh6, _ := mh5.Update(keyMsg("H"))
+	if mh6.historyOpen || mh6.zone != zoneOutput {
+		t.Fatalf("H from history should close panel; open=%v zone=%v", mh6.historyOpen, mh6.zone)
+	}
+}
+
+// keyMsg builds a tea.KeyMsg for the given key string.
+func keyMsg(s string) tea.KeyMsg {
+	switch s {
+	case "tab":
+		return tea.KeyMsg{Type: tea.KeyTab}
+	case "esc":
+		return tea.KeyMsg{Type: tea.KeyEsc}
+	default:
+		return tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(s)}
 	}
 }

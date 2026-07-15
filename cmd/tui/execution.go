@@ -209,17 +209,14 @@ func (m execModel) refresh() tea.Cmd {
 func (m execModel) fieldCount() int {
 	switch m.mode {
 	case execLoaded, execNamed:
-		return 4 // three fields + exec list
+		return 3 // script/name + function + args
 	case execInline, execFile:
-		return 2 // one field + exec list
+		return 1 // source or path
 	}
 	return 1
 }
 
 func (m execModel) fieldAt(i int) fieldKind {
-	if i == m.fieldCount()-1 {
-		return fkExecTbl
-	}
 	switch m.mode {
 	case execLoaded:
 		switch i {
@@ -407,6 +404,7 @@ func (m *execModel) finishRun() {
 }
 
 func (m execModel) handleKey(msg tea.KeyMsg) (execModel, tea.Cmd) {
+	// Global keys work in every zone.
 	switch msg.String() {
 	case "ctrl+m":
 		m.mode = (m.mode + 1) % 4
@@ -415,71 +413,16 @@ func (m execModel) handleKey(msg tea.KeyMsg) (execModel, tea.Cmd) {
 		return m, nil
 	case "ctrl+e":
 		return m.startRun()
-	case "tab":
-		m.focus = (m.focus + 1) % m.fieldCount()
-		m.applyFocus()
-		return m, nil
-	case "shift+tab":
-		m.focus = (m.focus - 1 + m.fieldCount()) % m.fieldCount()
-		m.applyFocus()
-		return m, nil
-	case "esc":
-		m.err = ""
-		m.status = ""
 	}
 
-	// Exec-list zone: navigation + cancel.
-	if m.fieldAt(m.focus) == fkExecTbl {
-		switch msg.String() {
-		case "up", "down":
-			var cmd tea.Cmd
-			m.execTbl, cmd = m.execTbl.Update(msg)
-			return m, cmd
-		case "c":
-			if id := m.selectedExecID(); id != "" {
-				id := id
-				m.confirm = m.confirm.ask(fmt.Sprintf("Cancel execution %s?", truncate(id, 16)), func() tea.Cmd {
-					return m.cancelCmd(id, false)
-				})
-			}
-			return m, nil
-		case "C":
-			if id := m.selectedExecID(); id != "" {
-				id := id
-				m.confirm = m.confirm.ask(fmt.Sprintf("FORCE cancel %s? (resets the VM)", truncate(id, 16)), func() tea.Cmd {
-					return m.cancelCmd(id, true)
-				})
-			}
-			return m, nil
-		}
-		return m, nil
+	switch m.zone {
+	case zoneForm:
+		return m.handleFormKey(msg)
+	case zoneHistory:
+		return m.handleHistoryKey(msg)
+	default:
+		return m.handleOutputKey(msg)
 	}
-
-	// Script-picker table zone (loaded mode): navigate.
-	if m.fieldAt(m.focus) == fkScriptTbl {
-		if msg.String() == "up" || msg.String() == "down" {
-			var cmd tea.Cmd
-			m.scriptTbl, cmd = m.scriptTbl.Update(msg)
-			return m, cmd
-		}
-		return m, nil
-	}
-
-	// Text field zones: route keystrokes to the focused input.
-	var cmd tea.Cmd
-	switch m.fieldAt(m.focus) {
-	case fkName:
-		m.nameIn, cmd = m.nameIn.Update(msg)
-	case fkFn:
-		m.fnIn, cmd = m.fnIn.Update(msg)
-	case fkArgs:
-		m.argsIn, cmd = m.argsIn.Update(msg)
-	case fkSrc:
-		m.srcArea, cmd = m.srcArea.Update(msg)
-	case fkPath:
-		m.pathIn, cmd = m.pathIn.Update(msg)
-	}
-	return m, cmd
 }
 
 func (m execModel) selectedExecID() string {
@@ -824,4 +767,115 @@ func computeExecLayout(w, h int, editing, historyOpen bool) execLayout {
 		lo.outputW = w
 	}
 	return lo
+}
+
+// handleFormKey routes keys within the input form: tab cycles fields, esc
+// returns to output, everything else goes to the focused widget.
+func (m execModel) handleFormKey(msg tea.KeyMsg) (execModel, tea.Cmd) {
+	switch msg.String() {
+	case "esc":
+		m.zone = zoneOutput
+		return m, nil
+	case "tab":
+		m.focus = (m.focus + 1) % m.fieldCount()
+		m.applyFocus()
+		return m, nil
+	case "shift+tab":
+		m.focus = (m.focus - 1 + m.fieldCount()) % m.fieldCount()
+		m.applyFocus()
+		return m, nil
+	case "up", "down":
+		// Loaded mode's first field is the script picker table.
+		if m.fieldAt(m.focus) == fkScriptTbl {
+			var cmd tea.Cmd
+			m.scriptTbl, cmd = m.scriptTbl.Update(msg)
+			return m, cmd
+		}
+	}
+
+	// Route to the focused text field.
+	var cmd tea.Cmd
+	switch m.fieldAt(m.focus) {
+	case fkName:
+		m.nameIn, cmd = m.nameIn.Update(msg)
+	case fkFn:
+		m.fnIn, cmd = m.fnIn.Update(msg)
+	case fkArgs:
+		m.argsIn, cmd = m.argsIn.Update(msg)
+	case fkSrc:
+		m.srcArea, cmd = m.srcArea.Update(msg)
+	case fkPath:
+		m.pathIn, cmd = m.pathIn.Update(msg)
+	}
+	return m, cmd
+}
+
+// handleHistoryKey routes keys in the run-history panel: arrows select, c/C
+// cancel, H/esc close.
+func (m execModel) handleHistoryKey(msg tea.KeyMsg) (execModel, tea.Cmd) {
+	switch msg.String() {
+	case "esc", "H":
+		m.historyOpen = false
+		m.zone = zoneOutput
+		return m, nil
+	case "tab":
+		m.zone = zoneOutput
+		return m, nil
+	case "shift+tab", "e":
+		m.zone = zoneForm
+		m.focus = 0
+		m.applyFocus()
+		return m, nil
+	case "o":
+		m.zone = zoneOutput
+		return m, nil
+	case "up", "down":
+		var cmd tea.Cmd
+		m.execTbl, cmd = m.execTbl.Update(msg)
+		return m, cmd
+	case "c":
+		if id := m.selectedExecID(); id != "" {
+			id := id
+			m.confirm = m.confirm.ask(fmt.Sprintf("Cancel execution %s?", truncate(id, 16)), func() tea.Cmd {
+				return m.cancelCmd(id, false)
+			})
+		}
+		return m, nil
+	case "C":
+		if id := m.selectedExecID(); id != "" {
+			id := id
+			m.confirm = m.confirm.ask(fmt.Sprintf("FORCE cancel %s? (resets the VM)", truncate(id, 16)), func() tea.Cmd {
+				return m.cancelCmd(id, true)
+			})
+		}
+		return m, nil
+	}
+	return m, nil
+}
+
+// handleOutputKey routes zone-switch keys and (in Task 3) scroll keys.
+func (m execModel) handleOutputKey(msg tea.KeyMsg) (execModel, tea.Cmd) {
+	switch msg.String() {
+	case "e", "tab":
+		m.zone = zoneForm
+		m.focus = 0
+		m.applyFocus()
+		return m, nil
+	case "shift+tab":
+		if m.historyOpen {
+			m.zone = zoneHistory
+		} else {
+			m.zone = zoneForm
+			m.focus = 0
+			m.applyFocus()
+		}
+		return m, nil
+	case "o":
+		return m, nil
+	case "H":
+		m.historyOpen = true
+		m.zone = zoneHistory
+		return m, nil
+	}
+	return m, nil // scroll keys wired in Task 3
 }

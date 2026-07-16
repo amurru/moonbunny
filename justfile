@@ -11,6 +11,10 @@ proto_dir := "proto"
 mkdocs := "/tmp/mkdocs-venv/bin/python -m mkdocs"
 e2e_compose := "docker compose -f e2e/docker-compose.e2e.yml"
 
+# Cross-compilation matrix (os/arch[/variant]).
+# Optional variant sets GOARM (arm) or GOMIPS (mips family).
+platforms := "linux/amd64 linux/arm64 linux/arm/7 linux/386 windows/amd64 windows/386 darwin/amd64 darwin/arm64 linux/mips/softfloat linux/mipsle/softfloat"
+
 # ── Docs ───────────────────────────────────────────────────────────────────────
 
 # Serve documentation locally (http://127.0.0.1:8000)
@@ -40,6 +44,46 @@ build-all: build build-xiaotu
 prod:
     CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -ldflags="-s -w" \
         -o {{build_dir}}/{{binary_name}}-linux-amd64 ./{{cmd_dir}}
+
+# Cross-compile moonbunny for every platform in the matrix (static, stripped)
+build-cross:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    mkdir -p {{build_dir}}
+    for platform in {{platforms}}; do
+        os="$(echo "$platform" | cut -d/ -f1)"
+        arch="$(echo "$platform" | cut -d/ -f2)"
+        variant="$(echo "$platform" | cut -d/ -f3)"
+        ext=""
+        [ "$os" = windows ] && ext=".exe"
+        export GOOS="$os" GOARCH="$arch" CGO_ENABLED=0
+        if [ -n "$variant" ]; then
+            case "$arch" in
+                arm) export GOARM="$variant" ;;
+                mips|mipsle|mips64|mips64le) export GOMIPS="$variant" ;;
+            esac
+        fi
+        out="{{build_dir}}/{{binary_name}}-$os-$arch$ext"
+        echo "Building $out ..."
+        go build -ldflags="-s -w" -o "$out" ./{{cmd_dir}}
+    done
+    echo "Cross-build complete. Artifacts in {{build_dir}}/"
+
+# Build moonbunny for a single target (static, stripped)
+# Usage: just build-platform linux arm64 [GOARM=7] [GOMIPS=softfloat]
+build-platform os arch goarm="" gomips="":
+    #!/usr/bin/env bash
+    set -euo pipefail
+    mkdir -p {{build_dir}}
+    ext=""
+    [ "{{os}}" = windows ] && ext=".exe"
+    export CGO_ENABLED=0 GOOS="{{os}}" GOARCH="{{arch}}"
+    [ -n "{{goarm}}" ] && export GOARM="{{goarm}}"
+    [ -n "{{gomips}}" ] && export GOMIPS="{{gomips}}"
+    out="{{build_dir}}/{{binary_name}}-{{os}}-{{arch}}$ext"
+    echo "Building $out ..."
+    go build -ldflags="-s -w" -o "$out" ./{{cmd_dir}}
+    echo "Build complete: $out"
 
 # Run the application in development mode
 run:

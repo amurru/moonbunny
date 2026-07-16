@@ -1,4 +1,4 @@
-.PHONY: build clean test lint fmt test-coverage test-race bench protogen help build-xiaotu e2e-certs e2e-build e2e e2e-down e2e-host
+.PHONY: build clean test lint fmt test-coverage test-race bench protogen help build-xiaotu build-cross build-platform e2e-certs e2e-build e2e e2e-down e2e-host
 
 # Variables
 BINARY_NAME=moonbunny
@@ -8,6 +8,13 @@ CMD_DIR=cmd/moonbunny
 XIAOTU_CMD_DIR=cmd/xiaotu
 PROTO_DIR=proto
 GO_FILES=$(shell find . -name '*.go' -not -path './vendor/*')
+
+# Cross-compilation matrix (os/arch[/variant]).
+# The optional variant sets GOARM (for arm) or GOMIPS (for the mips family).
+PLATFORMS := linux/amd64 linux/arm64 linux/arm/7 linux/386 \
+             windows/amd64 windows/386 \
+             darwin/amd64 darwin/arm64 \
+             linux/mips/softfloat linux/mipsle/softfloat
 
 # Build targets
 build:
@@ -158,6 +165,41 @@ prod:
 	@echo "Building for production..."
 	CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -ldflags="-s -w" -o $(BUILD_DIR)/$(BINARY_NAME)-linux-amd64 ./$(CMD_DIR)
 
+# Cross-compile moonbunny for every platform in PLATFORMS.
+# Output: bin/moonbunny-<os>-<arch>[.exe] (static, stripped).
+build-cross:
+	@mkdir -p $(BUILD_DIR)
+	@for platform in $(PLATFORMS); do \
+		os=$$(echo $$platform | cut -d/ -f1); \
+		arch=$$(echo $$platform | cut -d/ -f2); \
+		variant=$$(echo $$platform | cut -d/ -f3); \
+		ext=""; if [ $$os = windows ]; then ext=".exe"; fi; \
+		export GOOS=$$os GOARCH=$$arch CGO_ENABLED=0; \
+		if [ -n "$$variant" ]; then \
+			case $$arch in \
+				arm) export GOARM=$$variant ;; \
+				mips|mipsle|mips64|mips64le) export GOMIPS=$$variant ;; \
+			esac; \
+		fi; \
+		out="$(BUILD_DIR)/$(BINARY_NAME)-$$os-$$arch$$ext"; \
+		echo "Building $$out ..."; \
+		go build -ldflags="-s -w" -o $$out ./$(CMD_DIR) || exit 1; \
+	done
+	@echo "Cross-build complete. Artifacts in $(BUILD_DIR)/"
+
+# Build moonbunny for a single target.
+# Usage: make build-platform GOOS=linux GOARCH=arm64 [GOARM=7] [GOMIPS=softfloat]
+build-platform:
+	@test -n "$(GOOS)" && test -n "$(GOARCH)" || { echo "Usage: make build-platform GOOS=<os> GOARCH=<arch> [GOARM=<7|6|5>] [GOMIPS=<softfloat|hardfloat>]"; exit 1; }
+	@mkdir -p $(BUILD_DIR)
+	@ext=""; if [ $(GOOS) = windows ]; then ext=".exe"; fi; \
+		out="$(BUILD_DIR)/$(BINARY_NAME)-$(GOOS)-$(GOARCH)$$ext"; \
+		echo "Building $$out ..."; \
+		CGO_ENABLED=0 GOOS=$(GOOS) GOARCH=$(GOARCH) \
+			$(if $(GOARM),GOARM=$(GOARM)) $(if $(GOMIPS),GOMIPS=$(GOMIPS)) \
+			go build -ldflags="-s -w" -o $$out ./$(CMD_DIR) && \
+		echo "Build complete: $$out"
+
 # Install tools
 install-tools:
 	@echo "Installing development tools..."
@@ -177,6 +219,8 @@ help:
 	@echo "  make clean          - Clean build artifacts"
 	@echo "  make dev            - Run in development mode"
 	@echo "  make prod           - Build for production"
+	@echo "  make build-cross    - Cross-compile moonbunny for all platforms"
+	@echo "  make build-platform - Cross-compile one target (GOOS=x GOARCH=y)"
 	@echo ""
 	@echo "Test:"
 	@echo "  make test           - Run all tests"

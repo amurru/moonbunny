@@ -21,8 +21,12 @@ var fieldHelp = map[string]string{
 	"Max receive message size (bytes, 0=unlimited)": "Maximum gRPC receive message size in bytes. 0 means unlimited. Increase for large Lua scripts.",
 	"Max send message size (bytes, 0=unlimited)":    "Maximum gRPC send message size in bytes. 0 means unlimited. Increase for large execution results.",
 	"Timeout (seconds)":                     "Request timeout in seconds. Applies to gRPC and Lua script execution.",
-	"SSE path":                              "HTTP path for the Server-Sent Events stream (default: /sse). AI agents connect here for real-time updates.",
-	"CORS origins (comma-separated)":        "Allowed CORS origins for the MCP HTTP endpoint. Use '*' for all origins, or comma-separated URLs.",
+	"MCP endpoint path":                    "HTTP path for the MCP Streamable HTTP endpoint (default: /mcp). AI agents send JSON-RPC here.",
+	"CORS origins (comma-separated)":       "Allowed CORS origins for the MCP HTTP endpoint. Use '*' for all origins, or comma-separated URLs.",
+	"MCP mTLS enabled":                     "Enable mutual TLS for the MCP server (independent of gRPC mTLS). When enabled, MCP clients must present a valid certificate signed by the configured CA.",
+	"MCP cert file":                        "Path to the MCP server TLS certificate file (PEM format).",
+	"MCP key file":                         "Path to the MCP server TLS private key file (PEM format).",
+	"MCP CA cert file":                     "Path to the Certificate Authority file used to verify MCP client certificates (PEM format).",
 	"Script paths (comma-separated)":        "Directories or files to load Lua scripts from. Supports multiple paths separated by commas.",
 	"Max memory (MB)":                       "Maximum memory per Lua VM in megabytes. Prevents runaway scripts from exhausting host memory.",
 	"mTLS enabled":                          "Enable mutual TLS. When enabled, clients must present a valid certificate signed by the configured CA.",
@@ -118,6 +122,15 @@ func fail(format string, a ...any) {
 	os.Exit(1)
 }
 
+// pathSuffix returns the MCP endpoint path for the summary line, defaulting to
+// /mcp when unset.
+func pathSuffix(path string) string {
+	if path == "" {
+		return "/mcp"
+	}
+	return path
+}
+
 func runConfigure() {
 	cfg, err := config.LoadFile(config.ConfigPath())
 	if err != nil {
@@ -160,8 +173,16 @@ func runConfigure() {
 	}
 	cfg.MCP.Port = promptInt(reader, "Port", cfg.MCP.Port)
 	cfg.MCP.Host = promptString(reader, "Host", cfg.MCP.Host)
-	cfg.MCP.SSEPath = promptString(reader, "SSE path", cfg.MCP.SSEPath)
+	cfg.MCP.Path = promptString(reader, "MCP endpoint path", cfg.MCP.Path)
 	cfg.MCP.CORS = promptStringSlice(reader, "CORS origins (comma-separated)", cfg.MCP.CORS)
+	fmt.Println()
+
+	// --- MCP mTLS ---
+	fmt.Println("--- MCP mTLS ---")
+	cfg.MCP.MTLS.Enabled = promptBool(reader, "MCP mTLS enabled", cfg.MCP.MTLS.Enabled)
+	cfg.MCP.MTLS.CertFile = promptString(reader, "MCP cert file", cfg.MCP.MTLS.CertFile)
+	cfg.MCP.MTLS.KeyFile = promptString(reader, "MCP key file", cfg.MCP.MTLS.KeyFile)
+	cfg.MCP.MTLS.CACertFile = promptString(reader, "MCP CA cert file", cfg.MCP.MTLS.CACertFile)
 	fmt.Println()
 
 	// --- Lua ---
@@ -224,7 +245,10 @@ func runConfigure() {
 		fmt.Printf("  gRPC:       %s:%d\n", cfg.GRPC.Host, cfg.GRPC.Port)
 	}
 	if cfg.MCP != nil {
-		fmt.Printf("  MCP:        %s:%d\n", cfg.MCP.Host, cfg.MCP.Port)
+		fmt.Printf("  MCP:        %s:%d%s\n", cfg.MCP.Host, cfg.MCP.Port, pathSuffix(cfg.MCP.Path))
+		if cfg.MCP.MTLS.Enabled {
+			fmt.Println("  MCP mTLS:   enabled")
+		}
 	}
 	if cfg.Lua != nil && cfg.Lua.MaxMemory > 0 {
 		fmt.Printf("  Lua:        %d MB, %ds timeout\n", cfg.Lua.MaxMemory, cfg.Lua.Timeout)

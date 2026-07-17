@@ -3,18 +3,18 @@
 package e2e
 
 import (
-	"bytes"
 	"context"
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
 	"os"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials"
@@ -123,39 +123,84 @@ func requireReady(t *testing.T) {
 	}
 }
 
-func mcpPost(t *testing.T, method string, params map[string]any) map[string]any {
+// mcpClient connects a fresh MCP client session to the server's /mcp endpoint
+// over plain HTTP (e2e runs the MCP server without mTLS). The session is
+// closed automatically.
+func mcpClient(t *testing.T) *mcp.ClientSession {
 	t.Helper()
-	body := map[string]any{"method": method}
-	if params != nil {
-		body["params"] = params
-	}
-	raw, _ := json.Marshal(body)
-	resp, err := http.Post(mcpBase()+"/", "application/json", bytes.NewReader(raw))
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	t.Cleanup(cancel)
+	client := mcp.NewClient(&mcp.Implementation{Name: "e2e", Version: "0.0.1"}, nil)
+	sess, err := client.Connect(ctx, &mcp.StreamableClientTransport{Endpoint: mcpBase() + "/mcp"}, nil)
 	if err != nil {
-		t.Fatalf("mcp %s: %v", method, err)
+		t.Fatalf("mcp connect: %v", err)
 	}
-	defer resp.Body.Close()
-	data, _ := io.ReadAll(resp.Body)
-	var out map[string]any
-	if err := json.Unmarshal(data, &out); err != nil {
-		t.Fatalf("mcp %s decode %q: %v", method, string(data), err)
-	}
-	return out
+	t.Cleanup(func() { _ = sess.Close() })
+	return sess
 }
 
 func mcpToolNames(t *testing.T) []string {
 	t.Helper()
-	out := mcpPost(t, "tools/list", nil)
-	tools, _ := out["tools"].([]any)
-	names := make([]string, 0, len(tools))
-	for _, tm := range tools {
-		if m, ok := tm.(map[string]any); ok {
-			if n, ok := m["name"].(string); ok {
-				names = append(names, n)
-			}
-		}
+	sess := mcpClient(t)
+	res, err := sess.ListTools(context.Background(), nil)
+	if err != nil {
+		t.Fatalf("mcp tools/list: %v", err)
+	}
+	names := make([]string, 0, len(res.Tools))
+	for _, tool := range res.Tools {
+		names = append(names, tool.Name)
 	}
 	return names
+}
+
+// mcpCallTool invokes a tool and returns its first text content.
+func mcpCallTool(t *testing.T, name string, args map[string]any) string {
+	t.Helper()
+	sess := mcpClient(t)
+	res, err := sess.CallTool(context.Background(), &mcp.CallToolParams{Name: name, Arguments: args})
+	if err != nil {
+		t.Fatalf("mcp tools/call %s: %v", name, err)
+	}
+	if len(res.Content) == 0 {
+		t.Fatalf("mcp tools/call %s: no content", name)
+	}
+	tc, ok := res.Content[0].(*mcp.TextContent)
+	if !ok {
+		t.Fatalf("mcp tools/call %s: unexpected content %T", name, res.Content[0])
+	}
+	return tc.Text
+}
+
+// waitForTool polls the MCP tool list until name is present (or absent),
+// tolerating the asynchronous registry sync between gRPC and MCP.
+func waitForTool(t *testing.T, name string, want bool) {
+	t.Helper()
+	if err := waitFor("tool "+name, 10*time.Second, func() error {
+		sess, err := mcp.NewClient(&mcp.Implementation{Name: "e2e"}, nil).
+			Connect(context.Background(), &mcp.StreamableClientTransport{Endpoint: mcpBase() + "/mcp"}, nil)
+		if err != nil {
+			return err
+		}
+		defer func() { _ = sess.Close() }()
+		res, err := sess.ListTools(context.Background(), nil)
+		if err != nil {
+			return err
+		}
+		for _, tool := range res.Tools {
+			if tool.Name == name {
+				if want {
+					return nil
+				}
+				return fmt.Errorf("tool %s still present", name)
+			}
+		}
+		if want {
+			return fmt.Errorf("tool %s not yet present", name)
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("tool %s present=%v: %v", name, want, err)
+	}
 }
 
 func collectorEntries(t *testing.T) []map[string]any {

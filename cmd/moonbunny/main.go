@@ -135,10 +135,15 @@ func generateCertificates() error {
 	fmt.Printf("Created %s/%s, %s/%s, %s/%s\n",
 		dir, certs.CAFile, dir, certs.CertFile, dir, certs.KeyFile)
 	fmt.Println("\nThe server certificate is valid for localhost/127.0.0.1 (regenerate")
-	fmt.Println("with production SANs for real deployments). To enable mTLS:")
+	fmt.Println("with production SANs for real deployments). To enable mTLS on gRPC:")
 	fmt.Printf("  xiaotu set auth.mtls.enabled true\n")
 	fmt.Printf("  xiaotu set auth.mtls.cert_file %s/%s\n", dir, certs.CertFile)
 	fmt.Printf("  xiaotu set auth.mtls.key_file %s/%s\n", dir, certs.KeyFile)
 	fmt.Printf("  xiaotu set auth.mtls.ca_cert_file %s/%s\n", dir, certs.CAFile)
+	fmt.Println("\nThe same material works for the MCP server's mTLS (independent toggle):")
+	fmt.Printf("  xiaotu set mcp.mtls.enabled true\n")
+	fmt.Printf("  xiaotu set mcp.mtls.cert_file %s/%s\n", dir, certs.CertFile)
+	fmt.Printf("  xiaotu set mcp.mtls.key_file %s/%s\n", dir, certs.KeyFile)
+	fmt.Printf("  xiaotu set mcp.mtls.ca_cert_file %s/%s\n", dir, certs.CAFile)
 	return nil
 }

@@ -4,29 +4,28 @@ package e2e
 
 import (
 	"context"
-	"net/http"
-	"strings"
 	"testing"
-	"time"
 
 	pb "shodow/moonbunny/proto"
 )
 
+func TestMCPStreamableInitialize(t *testing.T) {
+	requireReady(t)
+	// Connecting over the Streamable HTTP transport performs the initialize
+	// handshake; a successful tools/list confirms the session is usable.
+	sess := mcpClient(t)
+	if _, err := sess.ListTools(context.Background(), nil); err != nil {
+		t.Fatalf("mcp initialize/tools/list: %v", err)
+	}
+}
+
 func TestMCPToolsListAndCallInline(t *testing.T) {
 	requireReady(t)
-	names := mcpToolNames(t)
-	found := false
-	for _, n := range names {
-		if n == "execute_lua" {
-			found = true
-		}
-	}
-	if !found {
-		t.Fatalf("tools/list missing execute_lua: %v", names)
+	if !contains(mcpToolNames(t), "execute_lua") {
+		t.Fatalf("tools/list missing execute_lua")
 	}
 
-	out := mcpPost(t, "tools/call", map[string]any{"source": `print(2+2)`})
-	text := mcpContentText(t, out)
+	text := mcpCallTool(t, "execute_lua", map[string]any{"source": `print(2+2)`})
 	if text != "4\n" {
 		t.Fatalf("inline call text = %q", text)
 	}
@@ -45,7 +44,7 @@ func TestToolRegistrySync(t *testing.T) {
 		t.Fatalf("LoadScript: %v", err)
 	}
 	t.Cleanup(func() {
-		sc.UnloadScript(ctx, &pb.UnloadScriptRequest{Name: "greeter"})
+		_, _ = sc.UnloadScript(ctx, &pb.UnloadScriptRequest{Name: "greeter"})
 	})
 
 	if _, err := tc.RegisterTool(ctx, &pb.RegisterToolRequest{
@@ -54,40 +53,16 @@ func TestToolRegistrySync(t *testing.T) {
 		t.Fatalf("RegisterTool: %v", err)
 	}
 
-	if !contains(mcpToolNames(t), "greeter") {
-		t.Fatal("registered tool not advertised over MCP")
-	}
-	out := mcpPost(t, "tools/call", map[string]any{"name": "greeter", "arguments": map[string]any{"who": "world"}})
-	if mcpContentText(t, out) != "hi world" {
-		t.Fatalf("greeter output = %q", mcpContentText(t, out))
+	// The MCP server re-syncs its tool list asynchronously on registry change.
+	waitForTool(t, "greeter", true)
+	if got := mcpCallTool(t, "greeter", map[string]any{"who": "world"}); got != "hi world" {
+		t.Fatalf("greeter output = %q", got)
 	}
 
 	if _, err := sc.UnloadScript(ctx, &pb.UnloadScriptRequest{Name: "greeter"}); err != nil {
 		t.Fatalf("UnloadScript: %v", err)
 	}
-	if contains(mcpToolNames(t), "greeter") {
-		t.Fatal("tool still advertised after backing script unloaded")
-	}
-}
-
-func TestMCPSSEHandshake(t *testing.T) {
-	requireReady(t)
-	// /sse emits only the "connected" greeting today (verified in source).
-	// Assert the handshake; do not expect tool-result push.
-	client := &http.Client{Timeout: 5 * time.Second}
-	resp, err := client.Get(mcpBase() + "/sse")
-	if err != nil {
-		t.Fatalf("sse: %v", err)
-	}
-	defer resp.Body.Close()
-	buf := make([]byte, 256)
-	n, err := resp.Body.Read(buf)
-	if err != nil && n == 0 {
-		t.Fatalf("sse read: %v", err)
-	}
-	if !strings.Contains(string(buf[:n]), "event: connected") {
-		t.Fatalf("sse did not send connected greeting: %q", string(buf[:n]))
-	}
+	waitForTool(t, "greeter", false)
 }
 
 func TestUDPTelemetry(t *testing.T) {
@@ -109,25 +84,4 @@ func contains(slice []string, s string) bool {
 		}
 	}
 	return false
-}
-
-// mcpContentText extracts text from a tools/call response map.
-func mcpContentText(t *testing.T, out map[string]any) string {
-	t.Helper()
-	content, ok := out["content"].([]any)
-	if !ok {
-		t.Fatalf("content not a slice: %T", out["content"])
-	}
-	if len(content) == 0 {
-		t.Fatalf("no content in MCP response: %+v", out)
-	}
-	first, ok := content[0].(map[string]any)
-	if !ok {
-		t.Fatalf("content entry not a map: %T", content[0])
-	}
-	text, ok := first["text"].(string)
-	if !ok {
-		t.Fatalf("content[0] has no text field")
-	}
-	return text
 }

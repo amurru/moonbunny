@@ -13,7 +13,7 @@ single artifact deploys to a remote host.
 
 - **Lua script engine** - embedded [gopher-lua](https://github.com/yuin/gopher-lua) VM with `system`, `io`, and `network` modules (full system access by design)
 - **gRPC API** - script management, execution (sync, batch, streaming), and status/stats
-- **MCP interface** - HTTP/SSE server exposing `tools/list` and `tools/call` for AI agents
+- **MCP interface** - Streamable HTTP server exposing `tools/list` and `tools/call` for AI agents (optional mTLS)
 - **mTLS transport** - optional mutual TLS with cert generation built in
 - **Remote UDP logging** - fire-and-forget telemetry to an admin endpoint
 - **Embedded configuration** - MBXC binary format packed at the end of the binary
@@ -180,29 +180,28 @@ func main() {
 
 ## Using the MCP interface
 
-The MCP server listens on `:50052` and accepts JSON commands over HTTP:
+The MCP server listens on `:50052` and speaks the **Streamable HTTP** transport
+at `/mcp` (the current MCP standard; the older HTTP+SSE `/sse` transport is
+deprecated). Multi-request flows need a session, so prefer an MCP client:
 
 ```bash
-# List tools
-curl -s -X POST http://localhost:50052/ -d '{"method":"tools/list"}'
-
-# Run Lua
-curl -s -X POST http://localhost:50052/ \
-  -d '{"method":"tools/call","params":{"source":"print(2+2)"}}'
-# -> {"content":[{"type":"text","text":"4\n"}],"isError":false}
-
-# Call a tool registered via the gRPC ToolRegistryService (by name + arguments)
-curl -s -X POST http://localhost:50052/ \
-  -d '{"method":"tools/call","params":{"name":"add","arguments":{"a":"2","b":"3"}}}'
+# One-shot initialize (returns server info + a Mcp-Session-Id header)
+curl -s -X POST http://localhost:50052/mcp \
+  -H "Content-Type: application/json" \
+  -H "Accept: application/json, text/event-stream" \
+  -H "MCP-Protocol-Version: 2025-11-25" \
+  -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"curl","version":"1"}}}'
 ```
 
-An SSE stream is available at `http://localhost:50052/sse`.
+For `tools/list` and `tools/call` (including the built-in `execute_lua`), use an
+MCP client library and point it at `http://localhost:50052/mcp`. Optional mutual
+TLS is available -- see the [MCP interface guide](docs/guides/mcp-interface.md).
 
 ## Architecture
 
 ```
 cmd/moonbunny  ── reads embedded config ── starts ──┬── pkg/grpc  (gRPC :50051, mTLS)
-                                                    └── pkg/mcp   (HTTP/SSE :50052)
+                                                    └── pkg/mcp   (Streamable HTTP :50052, mTLS)
 pkg/grpc, pkg/mcp ── embed ── pkg/lua   (gopher-lua VM + system/io/network modules)
                    ── log ──── pkg/remote (async UDP logger)
 cmd/xiaotu ──────────────── pkg/config (MBXC pack/unpack + JSON file + SetKey/GetKey)
@@ -217,7 +216,7 @@ proto/   ────────────────── generated gRPC s
 | `cmd/moonbunny` | Server entrypoint; config read/validate, start gRPC + MCP + logger |
 | `cmd/xiaotu` | Configuration CLI |
 | `pkg/grpc` | gRPC services over a shared Lua engine |
-| `pkg/mcp` | MCP HTTP/SSE server (`tools/list`, `tools/call`) |
+| `pkg/mcp` | MCP Streamable HTTP server (`tools/list`, `tools/call`); optional mTLS |
 | `pkg/lua` | gopher-lua wrapper: output capture, streaming sink, Validate |
 | `pkg/config` | MBXC format + JSON file persistence + dotted-key access |
 | `pkg/remote` | Async UDP logger (100-entry buffer, fire-and-forget) |

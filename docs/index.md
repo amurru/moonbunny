@@ -25,9 +25,9 @@ tooling, system automation, and incident response workflows.
 -   :material-api: **gRPC API** -- Script management, execution (sync, batch,
     streaming), tool registration, health and statistics endpoints.
 
--   :material-cloud-braces: **MCP Interface** -- HTTP/SSE server exposing
+-   :material-cloud-braces: **MCP Interface** -- Streamable HTTP server exposing
     `tools/list` and `tools/call` for AI agents to discover and invoke scripts
-    as tool calls.
+    as tool calls (optional mTLS).
 
 -   :material-lock: **mTLS Transport** -- Optional mutual TLS with built-in
     certificate generation for authenticated transport.

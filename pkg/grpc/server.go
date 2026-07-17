@@ -170,6 +170,51 @@ func (s *Server) broadcastScriptUpdate(event *pb.ScriptUpdateEvent) {
 	}
 }
 
+// NotifyToolChanges reports when the set of registered tools may have changed,
+// for in-process consumers such as the MCP server. It adapts the internal
+// script-update subscription into a primitive signal channel: a value is sent
+// whenever a tool is registered, unregistered, or a script is unloaded (which
+// also removes its tools). Consumers should re-read the ToolRegistry and
+// reconcile by diffing, rather than trusting event names.
+//
+// The returned cancel func unsubscribes and closes the channel; call it at
+// most once. This is intentionally primitive-typed so pkg/mcp can consume it
+// without importing proto types.
+func (s *Server) NotifyToolChanges() (<-chan struct{}, func()) {
+	id, ch := s.addScriptUpdateSubscriber()
+	out := make(chan struct{}, 16)
+	done := make(chan struct{})
+	go func() {
+		defer close(out)
+		for {
+			select {
+			case ev, ok := <-ch:
+				if !ok {
+					return
+				}
+				if ev == nil {
+					continue
+				}
+				switch ev.EventType {
+				case pb.ScriptUpdateEvent_EVENT_TYPE_TOOL_REGISTERED,
+					pb.ScriptUpdateEvent_EVENT_TYPE_TOOL_UNREGISTERED,
+					pb.ScriptUpdateEvent_EVENT_TYPE_UNLOADED:
+					select {
+					case out <- struct{}{}:
+					default:
+					}
+				}
+			case <-done:
+				return
+			}
+		}
+	}()
+	return out, func() {
+		close(done)
+		s.removeScriptUpdateSubscriber(id)
+	}
+}
+
 // SetLogger attaches a remote UDP logger for lifecycle/execution telemetry.
 // Safe to call with nil to disable remote logging.
 func (s *Server) SetLogger(l *remote.RemoteLogger) {

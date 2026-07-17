@@ -74,3 +74,36 @@ func TestValidate(t *testing.T) {
 		t.Fatalf("default config should validate: %v", err)
 	}
 }
+
+func TestValidateMCPMTLS(t *testing.T) {
+	// Enabled with a missing cert file must fail.
+	cfg := &Config{MCP: &MCPConfig{Port: 50052, MTLS: MCPMTLS{Enabled: true, CertFile: "nope.crt"}}}
+	if err := Validate(cfg); err == nil {
+		t.Fatal("expected error when mcp.mtls enabled but cert file missing")
+	}
+
+	// Enabled with all three files present must pass.
+	dir := t.TempDir()
+	for _, name := range []string{"server.crt", "server.key", "ca.crt"} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte("x"), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cfg = &Config{MCP: &MCPConfig{
+		Port: 50052,
+		MTLS: MCPMTLS{
+			Enabled:    true,
+			CertFile:   filepath.Join(dir, "server.crt"),
+			KeyFile:    filepath.Join(dir, "server.key"),
+			CACertFile: filepath.Join(dir, "ca.crt"),
+		},
+	}}
+	if err := Validate(cfg); err != nil {
+		t.Fatalf("expected valid mcp.mtls config to pass: %v", err)
+	}
+
+	// Disabled (default) must never validate cert paths.
+	if err := Validate(DefaultConfig()); err != nil {
+		t.Fatalf("default config should validate: %v", err)
+	}
+}

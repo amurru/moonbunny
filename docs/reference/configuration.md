@@ -18,7 +18,14 @@ Default path: `moonbunny.json` (override with `MOONBUNNY_CONFIG` env var).
     },
     "mcp": {
         "port": 50052,
-        "host": "0.0.0.0"
+        "host": "0.0.0.0",
+        "path": "/mcp",
+        "mtls": {
+            "enabled": false,
+            "cert_file": "certs/server.crt",
+            "key_file": "certs/server.key",
+            "ca_cert_file": "certs/ca.crt"
+        }
     },
     "lua": {
         "max_memory_mb": 512,
@@ -54,12 +61,18 @@ gRPC server configuration.
 
 ### `mcp`
 
-MCP HTTP/SSE server configuration.
+MCP Streamable HTTP server configuration. The `mtls` block is independent of
+`auth.mtls` (which governs gRPC), so each transport can be secured separately.
 
 | Field | Type | Default | Description |
 |---|---|---|---|
 | `port` | int | `50052` | MCP server listen port |
 | `host` | string | `"0.0.0.0"` | MCP server bind address |
+| `path` | string | `"/mcp"` | Streamable HTTP endpoint path (replaces the deprecated `sse_path`) |
+| `mtls.enabled` | bool | `false` | Enable mutual TLS for the MCP server |
+| `mtls.cert_file` | string | `"certs/server.crt"` | MCP server certificate path |
+| `mtls.key_file` | string | `"certs/server.key"` | MCP server key path |
+| `mtls.ca_cert_file` | string | `"certs/ca.crt"` | CA certificate for verifying MCP client certs |
 
 ### `lua`
 
@@ -139,12 +152,13 @@ On startup, the binary:
 The `xiaotu validate` command checks:
 
 - `grpc.port` -- must be between 1 and 65535
-- `mcp.port` -- must be between 1 and 65535, must not equal `grpc.port`
+- `mcp.port` -- must be between 1 and 65535
 - `lua.max_memory_mb` -- must be positive
 - `lua.timeout_seconds` -- must be positive
 - `grpc.timeout_seconds` -- must be positive
 - `logging.level` -- must be one of `debug`, `info`, `warn`, `error`
-- If `auth.mtls.enabled` is true, cert files must exist at the configured paths
+- If `auth.mtls.enabled` is true, the gRPC cert files must exist and be readable
+- If `mcp.mtls.enabled` is true, the MCP cert/key/CA files must exist and be readable
 
 ## Using xiaotu
 

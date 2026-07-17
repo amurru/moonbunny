@@ -7,7 +7,7 @@ serves two protocols (gRPC and MCP) from a shared Lua engine.
 
 ```
 cmd/moonbunny  ── reads embedded config ── starts ──┬── pkg/grpc (gRPC :50051, mTLS)
-                                                    └── pkg/mcp  (HTTP/SSE :50052)
+                                                    └── pkg/mcp  (Streamable HTTP :50052, mTLS)
 pkg/grpc, pkg/mcp ── embed ── pkg/lua   (gopher-lua VM + system/io/network modules)
                    ── log ──── pkg/remote (async UDP logger)
 cmd/xiaotu ──────────────── pkg/config (MBXC pack/unpack + JSON file + SetKey/GetKey)
@@ -65,14 +65,17 @@ Uses mTLS for authentication when configured. Each request goes through
 
 ### `pkg/mcp` -- MCP Interface
 
-HTTP/SSE server implementing the Model Context Protocol. Exposes:
+Streamable HTTP server (built on the official Go MCP SDK) implementing the
+Model Context Protocol over `/mcp`, with optional mutual TLS. Exposes:
 
 - initialize
-- tools/list (built-in `execute_lua` + any tools registered via gRPC)
-- tools/call (by name with arguments, or by inline source)
+- tools/list (built-in `execute_lua` + any tools registered via gRPC, kept in
+  sync live)
+- tools/call (by name with arguments, or inline Lua via `execute_lua`)
 
-Renders results as `text/plain` content items in the standard MCP response
-format.
+The tool catalog is sourced from the gRPC `ToolRegistry` and re-synced whenever
+tools are registered or unloaded. Cancelling a request kills the in-flight Lua
+run via context cancellation.
 
 ### `pkg/lua` -- Lua Engine
 

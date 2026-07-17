@@ -49,9 +49,10 @@ authorised clients can invoke scripts.
 
 ### MCP Endpoint
 
-The MCP HTTP/SSE endpoint currently serves on a separate port without TLS
-enforcement. In production, place it behind a reverse proxy (nginx, Caddy) or
-restrict to localhost.
+The MCP Streamable HTTP endpoint (`/mcp`) serves on a separate port and supports
+optional mutual TLS, configured independently of the gRPC mTLS settings. Enable
+it with `mcp.mtls.enabled` and the cert/key/CA paths. With mTLS off, place the
+endpoint behind a reverse proxy (nginx, Caddy) or restrict to localhost.
 
 ### Authentication Flow
 

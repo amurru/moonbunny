@@ -39,10 +39,27 @@ type GRPCConfig struct {
 }
 
 type MCPConfig struct {
-	Port    int      `json:"port,omitempty"`
-	Host    string   `json:"host,omitempty"`
-	SSEPath string   `json:"sse_path,omitempty"`
-	CORS    []string `json:"cors_origins,omitempty"`
+	Port int    `json:"port,omitempty"`
+	Host string `json:"host,omitempty"`
+	// Path is the Streamable HTTP endpoint path (default "/mcp"). It replaces
+	// the deprecated sse_path: the MCP server no longer serves the old
+	// two-endpoint HTTP+SSE transport.
+	Path string   `json:"path,omitempty"`
+	CORS []string `json:"cors_origins,omitempty"`
+	// MTLS configures optional mutual TLS for the MCP Streamable HTTP server.
+	// It is intentionally separate from auth.mtls (which governs gRPC) so each
+	// transport can be secured independently.
+	MTLS MCPMTLS `json:"mtls,omitempty"`
+}
+
+// MCPMTLS holds the certificate material for the MCP server's optional mTLS
+// transport. When Enabled is true the server requires and verifies a client
+// certificate signed by CACertFile.
+type MCPMTLS struct {
+	Enabled    bool   `json:"enabled,omitempty"`
+	CertFile   string `json:"cert_file,omitempty"`
+	KeyFile    string `json:"key_file,omitempty"`
+	CACertFile string `json:"ca_cert_file,omitempty"`
 }
 
 type LuaConfig struct {
@@ -84,6 +101,7 @@ func DefaultConfig() *Config {
 		MCP: &MCPConfig{
 			Port: 50052,
 			Host: "0.0.0.0",
+			Path: "/mcp",
 		},
 	}
 }
@@ -221,6 +239,22 @@ func Validate(cfg *Config) error {
 
 	if cfg.MCP != nil && (cfg.MCP.Port < 1 || cfg.MCP.Port > 65535) {
 		return fmt.Errorf("invalid MCP port: %d", cfg.MCP.Port)
+	}
+
+	if cfg.MCP != nil && cfg.MCP.MTLS.Enabled {
+		m := cfg.MCP.MTLS
+		for _, f := range []struct{ name, path string }{
+			{"cert_file", m.CertFile},
+			{"key_file", m.KeyFile},
+			{"ca_cert_file", m.CACertFile},
+		} {
+			if f.path == "" {
+				return fmt.Errorf("mcp.mtls.%s is required when mcp.mtls.enabled is true", f.name)
+			}
+			if _, err := os.Stat(f.path); err != nil {
+				return fmt.Errorf("mcp.mtls.%s %q: %v", f.name, f.path, err)
+			}
+		}
 	}
 
 	if cfg.GRPC != nil && cfg.GRPC.MaxRecvMsgSize < 0 {

@@ -4,9 +4,11 @@
 # ── Variables ──────────────────────────────────────────────────────────────────
 binary_name := "moonbunny"
 xiaotu_name := "xiaotu"
+tui_name := "tui"
 build_dir := "bin"
 cmd_dir := "cmd/moonbunny"
 xiaotu_cmd_dir := "cmd/xiaotu"
+tui_cmd_dir := "cmd/tui"
 proto_dir := "proto"
 mkdocs := "/tmp/mkdocs-venv/bin/python -m mkdocs"
 e2e_compose := "docker compose -f e2e/docker-compose.e2e.yml"
@@ -37,8 +39,13 @@ build-xiaotu:
     mkdir -p {{build_dir}}
     go build -o {{build_dir}}/{{xiaotu_name}} ./{{xiaotu_cmd_dir}}
 
+# Build the tui binary
+build-tui:
+    mkdir -p {{build_dir}}
+    go build -o {{build_dir}}/{{tui_name}} ./{{tui_cmd_dir}}
+
 # Build both binaries
-build-all: build build-xiaotu
+build-all: build build-xiaotu build-tui
 
 # Build for production (static linked, stripped)
 prod:

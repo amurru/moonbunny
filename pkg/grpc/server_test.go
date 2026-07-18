@@ -54,6 +54,37 @@ func newTestClient(t *testing.T) (context.Context, *grpc.ClientConn) {
 	return context.Background(), conn
 }
 
+// newTestClientWithConfig is newTestClient but lets the caller supply the config
+// (used to exercise config-driven seeding paths).
+func newTestClientWithConfig(t *testing.T, cfg *config.Config) (context.Context, *grpc.ClientConn) {
+	t.Helper()
+	srv, err := grpcserver.NewServer(cfg)
+	if err != nil {
+		t.Fatalf("NewServer: %v", err)
+	}
+	t.Cleanup(func() { _ = srv.Stop() })
+
+	ln := bufconn.Listen(bufSize)
+	g, err := srv.NewGRPCServer()
+	if err != nil {
+		t.Fatalf("NewGRPCServer: %v", err)
+	}
+	go func() { _ = g.Serve(ln) }()
+	t.Cleanup(g.GracefulStop)
+
+	dialer := func(_ context.Context, _ string) (net.Conn, error) { return ln.Dial() }
+	conn, err := grpc.NewClient("passthrough:///bufnet",
+		grpc.WithContextDialer(dialer),
+		grpc.WithTransportCredentials(insecure.NewCredentials()),
+	)
+	if err != nil {
+		t.Fatalf("NewClient: %v", err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+
+	return context.Background(), conn
+}
+
 func TestExecuteInlineSource(t *testing.T) {
 	ctx, conn := newTestClient(t)
 	c := pb.NewExecutionServiceClient(conn)

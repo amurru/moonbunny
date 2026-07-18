@@ -1,7 +1,8 @@
 // Package grpc implements moonbunny's gRPC server. It hosts the ScriptService,
 // ExecutionService, StatusService, and ToolRegistryService defined in
-// proto/moonbunny.proto, backed by an embedded Lua engine. The remaining
-// generated service (PolicyService) is intentionally not registered yet.
+// proto/moonbunny.proto, backed by an embedded Lua engine. All five generated
+// services are registered, including PolicyService (management plane only -
+// policy fields are stored and audited but not yet enforced against execution).
 package grpc
 
 import (
@@ -30,6 +31,7 @@ import (
 
 	"shodow/moonbunny/pkg/config"
 	"shodow/moonbunny/pkg/lua"
+	policystore "shodow/moonbunny/pkg/policy"
 	"shodow/moonbunny/pkg/remote"
 	pb "shodow/moonbunny/proto"
 )
@@ -46,6 +48,7 @@ type Server struct {
 	pb.UnimplementedExecutionServiceServer
 	pb.UnimplementedStatusServiceServer
 	pb.UnimplementedToolRegistryServiceServer
+	pb.UnimplementedPolicyServiceServer
 
 	cfg           *config.Config
 	engine        *lua.Engine
@@ -57,6 +60,7 @@ type Server struct {
 	mu      sync.RWMutex
 	scripts map[string]*storedScript
 	tools   map[string]*storedTool
+	policy  policystore.Store
 
 	startedAt time.Time
 	requests  int64
@@ -246,12 +250,29 @@ func NewServer(cfg *config.Config) (*Server, error) {
 	engine.RegisterIOModule()
 	engine.RegisterNetworkModule()
 
+	ps := policystore.NewMemoryStore()
+	if cfg.Policy != nil {
+		defs := make([]policystore.Policy, 0, len(cfg.Policy.Policies))
+		for _, d := range cfg.Policy.Policies {
+			p, err := configToPolicy(d)
+			if err != nil {
+				fmt.Printf("policy: skipping %q: %v\n", d.Name, err)
+				continue
+			}
+			defs = append(defs, p)
+		}
+		for _, name := range ps.SeedBase(defs) {
+			fmt.Printf("policy: skipping invalid base policy %q\n", name)
+		}
+	}
+
 	return &Server{
 		cfg:              cfg,
 		engine:           engine,
 		clientTracker:    NewClientTracker(),
 		scripts:          make(map[string]*storedScript),
 		tools:            make(map[string]*storedTool),
+		policy:           ps,
 		startedAt:        time.Now(),
 		execCounters:     execCounters{byScript: make(map[string]int64)},
 		activeExecutions: make(map[string]*activeExecution),
@@ -301,6 +322,7 @@ func (s *Server) NewGRPCServer() (*grpc.Server, error) {
 	pb.RegisterExecutionServiceServer(g, s)
 	pb.RegisterStatusServiceServer(g, s)
 	pb.RegisterToolRegistryServiceServer(g, s)
+	pb.RegisterPolicyServiceServer(g, s)
 	return g, nil
 }
 

@@ -1,6 +1,7 @@
 package policy
 
 import (
+	"fmt"
 	"sort"
 	"strings"
 	"sync"
@@ -13,7 +14,7 @@ const auditLimit = 1024
 type Store interface {
 	Get(name string) (Policy, bool)
 	List(filter string, activeOnly bool) ([]Policy, int)
-	Set(p Policy) []string // returns validation warnings; caller must pre-validate hard errors
+	Set(p Policy) ([]string, error) // returns validation warnings; rejects the reserved "default" name
 	Delete(name string) bool
 	Audit(e AuditEntry)
 	AuditLog(name string, since time.Time, limit int) []AuditEntry
@@ -85,10 +86,16 @@ func (s *MemoryStore) List(filter string, activeOnly bool) ([]Policy, int) {
 	return out, len(out)
 }
 
-// Set validates, then upserts into the overlay and records an audit entry.
-// It assumes the caller has already rejected hard-validation errors; it still
-// returns warnings so the gRPC layer can surface them.
-func (s *MemoryStore) Set(p Policy) []string {
+// Set validates, then upserts into the overlay. It assumes the caller has
+// already rejected hard field-validation errors; it still returns warnings so
+// the gRPC layer can surface them. It enforces one store-level invariant: the
+// reserved "default" name cannot be shadowed by a runtime overlay - the
+// built-in owns it, and only SeedBase (config) may override it. This is
+// defense-in-depth alongside the gRPC SetPolicy check (which also gates dry_run).
+func (s *MemoryStore) Set(p Policy) ([]string, error) {
+	if p.Name == "default" {
+		return nil, fmt.Errorf("policy name \"default\" is reserved")
+	}
 	_, warnings := Validate(p)
 	now := time.Now()
 	p.UpdatedAt = now
@@ -103,7 +110,7 @@ func (s *MemoryStore) Set(p Policy) []string {
 	s.overlay[p.Name] = p
 	delete(s.tombstones, p.Name)
 	s.mu.Unlock()
-	return warnings
+	return warnings, nil
 }
 
 func (s *MemoryStore) Delete(name string) bool {

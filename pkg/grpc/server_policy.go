@@ -93,7 +93,10 @@ func (s *Server) SetPolicy(ctx context.Context, req *pb.SetPolicyRequest) (*pb.S
 		_, warns := policystore.Validate(p)
 		return &pb.SetPolicyResponse{Success: true, Message: "dry_run: valid (not stored)", Warnings: warns}, nil
 	}
-	warns := s.policy.Set(p)
+	warns, err := s.policy.Set(p)
+	if err != nil {
+		return nil, status.Error(codes.InvalidArgument, err.Error())
+	}
 	s.policy.Audit(policystore.AuditEntry{Timestamp: time.Now(), Action: "set", Name: p.Name, User: peerUser(ctx), Message: "policy " + p.Name + " set"})
 	return &pb.SetPolicyResponse{Success: true, Message: "policy stored (overlay; not persisted)", Warnings: warns}, nil
 }

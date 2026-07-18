@@ -102,6 +102,18 @@ func TestAuditLogRecordsAndFilters(t *testing.T) {
 	}
 }
 
+func TestStoreSetRejectsDefault(t *testing.T) {
+	s := NewMemoryStore()
+	if _, err := s.Set(Policy{Name: "default", EnableSandbox: true}); err == nil {
+		t.Fatal("store.Set should reject the reserved default name")
+	}
+	// built-in default must remain the open one, not the attempted shadow
+	d, ok := s.Get("default")
+	if !ok || d.EnableSandbox {
+		t.Fatalf("built-in default must remain open, got %+v ok=%v", d, ok)
+	}
+}
+
 func TestStoreConcurrent(t *testing.T) {
 	s := NewMemoryStore()
 	var wg sync.WaitGroup

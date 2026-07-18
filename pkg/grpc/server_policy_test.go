@@ -3,6 +3,7 @@ package grpc_test
 import (
 	"testing"
 
+	"shodow/moonbunny/pkg/config"
 	pb "shodow/moonbunny/proto"
 )
 
@@ -33,5 +34,101 @@ func TestGetPolicyNotFound(t *testing.T) {
 	pc := pb.NewPolicyServiceClient(conn)
 	if _, err := pc.GetPolicy(ctx, &pb.GetPolicyRequest{Name: "nope"}); err == nil {
 		t.Fatal("expected NotFound error")
+	}
+}
+
+func TestListPoliciesFilterAndActiveOnly(t *testing.T) {
+	ctx, conn := newTestClient(t)
+	pc := pb.NewPolicyServiceClient(conn)
+	if _, err := pc.SetPolicy(ctx, &pb.SetPolicyRequest{Name: "alpha", Policy: &pb.SecurityPolicy{Name: "alpha", Active: true}}); err != nil {
+		t.Fatalf("SetPolicy: %v", err)
+	}
+	list, err := pc.ListPolicies(ctx, &pb.ListPoliciesRequest{Filter: "alp"})
+	if err != nil {
+		t.Fatalf("ListPolicies: %v", err)
+	}
+	if list.TotalCount != 1 || list.Policies[0].GetName() != "alpha" {
+		t.Fatalf("filter wrong: %+v", list)
+	}
+}
+
+func TestSetPolicyDryRunDoesNotPersist(t *testing.T) {
+	ctx, conn := newTestClient(t)
+	pc := pb.NewPolicyServiceClient(conn)
+	res, err := pc.SetPolicy(ctx, &pb.SetPolicyRequest{
+		Name:    "dry",
+		DryRun:  true,
+		Policy:  &pb.SecurityPolicy{Name: "dry", EnableSandbox: true},
+	})
+	if err != nil {
+		t.Fatalf("SetPolicy dry_run: %v", err)
+	}
+	if !res.Success || len(res.Warnings) == 0 {
+		t.Fatalf("expected success + warnings, got %+v", res)
+	}
+	if _, err := pc.GetPolicy(ctx, &pb.GetPolicyRequest{Name: "dry"}); err == nil {
+		t.Fatal("dry_run must not persist")
+	}
+}
+
+func TestSetPolicyRejectsInvalid(t *testing.T) {
+	ctx, conn := newTestClient(t)
+	pc := pb.NewPolicyServiceClient(conn)
+	if _, err := pc.SetPolicy(ctx, &pb.SetPolicyRequest{Name: "", Policy: &pb.SecurityPolicy{}}); err == nil {
+		t.Fatal("expected error for empty name")
+	}
+}
+
+func TestSetPolicyRejectsShadowingDefault(t *testing.T) {
+	ctx, conn := newTestClient(t)
+	pc := pb.NewPolicyServiceClient(conn)
+	if _, err := pc.SetPolicy(ctx, &pb.SetPolicyRequest{Name: "default", Policy: &pb.SecurityPolicy{Name: "default"}}); err == nil {
+		t.Fatal("expected error shadowing built-in default name")
+	}
+}
+
+func TestDeletePolicyBaseTombstonesUntilRestart(t *testing.T) {
+	cfg := config.DefaultConfig()
+	cfg.Policy = &config.PolicyConfig{Policies: []config.PolicyDef{{Name: "basep", Active: true}}}
+	ctx, conn := newTestClientWithConfig(t, cfg)
+	pc := pb.NewPolicyServiceClient(conn)
+	if _, err := pc.DeletePolicy(ctx, &pb.DeletePolicyRequest{Name: "basep"}); err != nil {
+		t.Fatalf("DeletePolicy: %v", err)
+	}
+	if _, err := pc.GetPolicy(ctx, &pb.GetPolicyRequest{Name: "basep"}); err == nil {
+		t.Fatal("base policy should be hidden by tombstone")
+	}
+}
+
+func TestGetPolicyAuditLog(t *testing.T) {
+	ctx, conn := newTestClient(t)
+	pc := pb.NewPolicyServiceClient(conn)
+	if _, err := pc.SetPolicy(ctx, &pb.SetPolicyRequest{Name: "x", Policy: &pb.SecurityPolicy{Name: "x", Active: true}}); err != nil {
+		t.Fatalf("SetPolicy: %v", err)
+	}
+	if _, err := pc.DeletePolicy(ctx, &pb.DeletePolicyRequest{Name: "x"}); err != nil {
+		t.Fatalf("DeletePolicy: %v", err)
+	}
+
+	all, err := pc.GetPolicyAuditLog(ctx, &pb.GetPolicyAuditLogRequest{Limit: 0})
+	if err != nil {
+		t.Fatalf("GetPolicyAuditLog: %v", err)
+	}
+	if len(all.Entries) != 2 {
+		t.Fatalf("expected 2 entries, got %d", len(all.Entries))
+	}
+	// insecure test transport -> peerUser returns "unknown"
+	for _, e := range all.Entries {
+		if e.GetUser() != "unknown" {
+			t.Fatalf("expected user unknown, got %q", e.GetUser())
+		}
+	}
+
+	filtered, err := pc.GetPolicyAuditLog(ctx, &pb.GetPolicyAuditLogRequest{Name: "x"})
+	if err != nil {
+		t.Fatalf("GetPolicyAuditLog filter: %v", err)
+	}
+	if len(filtered.Entries) != 2 {
+		t.Fatalf("name filter wrong: %d", len(filtered.Entries))
 	}
 }

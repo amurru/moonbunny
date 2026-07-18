@@ -72,3 +72,65 @@ func (s *Server) ListPolicies(ctx context.Context, req *pb.ListPoliciesRequest) 
 	}
 	return &pb.ListPoliciesResponse{Policies: out, TotalCount: int32(total)}, nil
 }
+
+// SetPolicy validates and stores a policy in the runtime overlay (non-persistent).
+// dry_run validates without storing. The built-in "default" name is reserved.
+func (s *Server) SetPolicy(ctx context.Context, req *pb.SetPolicyRequest) (*pb.SetPolicyResponse, error) {
+	name := req.GetName()
+	if name == "" {
+		name = req.GetPolicy().GetName()
+	}
+	if name == "default" {
+		return nil, status.Error(codes.InvalidArgument, "policy name \"default\" is reserved")
+	}
+	p := policystore.PolicyFromProto(req.GetPolicy())
+	p.Name = name
+	errs, _ := policystore.Validate(p)
+	if len(errs) > 0 {
+		return nil, status.Error(codes.InvalidArgument, joinStrings(errs, "; "))
+	}
+	if req.GetDryRun() {
+		_, warns := policystore.Validate(p)
+		return &pb.SetPolicyResponse{Success: true, Message: "dry_run: valid (not stored)", Warnings: warns}, nil
+	}
+	warns := s.policy.Set(p)
+	s.policy.Audit(policystore.AuditEntry{Timestamp: time.Now(), Action: "set", Name: p.Name, User: peerUser(ctx), Message: "policy " + p.Name + " set"})
+	return &pb.SetPolicyResponse{Success: true, Message: "policy stored (overlay; not persisted)", Warnings: warns}, nil
+}
+
+// DeletePolicy tombstones a policy (overlay-only removal; a base policy is
+// restored on restart). NotFound if the name is not effective.
+func (s *Server) DeletePolicy(ctx context.Context, req *pb.DeletePolicyRequest) (*pb.DeletePolicyResponse, error) {
+	name := req.GetName()
+	if !s.policy.Delete(name) {
+		return nil, status.Errorf(codes.NotFound, "policy %q not found", name)
+	}
+	s.policy.Audit(policystore.AuditEntry{Timestamp: time.Now(), Action: "delete", Name: name, User: peerUser(ctx), Message: "policy " + name + " deleted"})
+	return &pb.DeletePolicyResponse{Success: true, Message: "policy removed (overlay tombstone; base restored on restart)"}, nil
+}
+
+// GetPolicyAuditLog returns audit entries, optionally filtered by policy name,
+// since a timestamp, and capped by limit.
+func (s *Server) GetPolicyAuditLog(ctx context.Context, req *pb.GetPolicyAuditLogRequest) (*pb.GetPolicyAuditLogResponse, error) {
+	var since time.Time
+	if req.GetSince() != nil {
+		since = req.GetSince().AsTime()
+	}
+	entries := s.policy.AuditLog(req.GetName(), since, int(req.GetLimit()))
+	out := make([]*pb.PolicyAuditEntry, 0, len(entries))
+	for _, e := range entries {
+		out = append(out, e.ToProto())
+	}
+	return &pb.GetPolicyAuditLogResponse{Entries: out}, nil
+}
+
+func joinStrings(ss []string, sep string) string {
+	out := ""
+	for i, s := range ss {
+		if i > 0 {
+			out += sep
+		}
+		out += s
+	}
+	return out
+}

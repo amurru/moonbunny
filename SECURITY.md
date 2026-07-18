@@ -10,6 +10,26 @@ This document provides security best practices and guidelines for moonbunny deve
 4. **Fail Securely**: Default to deny, not allow
 5. **Audit Everything**: Log all security-relevant events
 
+## PolicyService (management plane)
+
+Moonbunny exposes `PolicyService` (`GetPolicy` / `ListPolicies` / `SetPolicy` /
+`DeletePolicy` / `GetPolicyAuditLog`) for managing named security policies. The
+system default posture is **open (opt-in full access)**: an execution with no
+policy bound runs unrestricted, exactly as before.
+
+As of this milestone, policies are **managed and audited but NOT yet enforced**
+- setting `enable_sandbox`, `restrict_filesystem`, module allow/block lists, or
+execution limits stores them and emits a warning, but does not yet restrict any
+Lua execution. Enforcement lands in subsequent milestones (SP2 execution limits,
+SP3 capability sandbox). `SetPolicy` response `warnings` flags every unenforced
+field.
+
+Base policies are defined at build time in the packed MBXC config (via `xiaotu`)
+and loaded read-only at startup; runtime `SetPolicy` / `DeletePolicy` changes are
+a non-persistent in-memory overlay (lost on restart). Management actions are
+recorded in an in-memory audit log, attributed to the caller's mTLS identity
+when available.
+
 ## Authentication and Authorization
 
 ### mTLS Authentication

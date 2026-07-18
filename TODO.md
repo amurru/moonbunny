@@ -618,7 +618,7 @@ This document tracks features to implement and their subtasks. Mark items as don
 
 ## Not yet done (next priorities)
 
-- **PolicyService** (defined in proto, not registered).
+- **PolicyService management plane**: DONE (SP1) - policy store (MBXC read-only base + non-persistent overlay), 5 RPCs, config/xiaotu integration, management-action audit log. Enforcement remains: SP2 execution limits, SP3 capability sandbox (modules/fs/net), SP4 `policy_override` binding + MCP wiring.
 - **CancelExecution** and true async execution (requires running scripts in goroutines with cancellable contexts).
 - **`proto/lua/` services** (VM pool, sandbox, debugger, events) - no backing implementation; `make protogen-lua` generates them on demand.
 - **xiaotu `configure`** interactive mode (use individual subcommands for now).

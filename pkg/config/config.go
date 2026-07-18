@@ -22,6 +22,7 @@ type Config struct {
 	Auth    *AuthConfig    `json:"auth,omitempty"`
 	Jobs    *JobsConfig    `json:"jobs,omitempty"`
 	Logging *LoggingConfig `json:"logging,omitempty"`
+	Policy  *PolicyConfig  `json:"policy,omitempty"`
 }
 
 type ServerConfig struct {
@@ -90,6 +91,34 @@ type LoggingConfig struct {
 	RemoteEndpoint string `json:"remote_endpoint,omitempty"`
 	Level          string `json:"level,omitempty"`
 	Format         string `json:"format,omitempty"`
+}
+
+// PolicyConfig holds build-time base security policies loaded read-only from
+// MBXC at startup. Runtime SetPolicy/DeletePolicy changes are an in-memory
+// overlay in the server and are not written back here.
+type PolicyConfig struct {
+	Policies []PolicyDef `json:"policies,omitempty"`
+}
+
+// PolicyDef mirrors the proto SecurityPolicy fields relevant at config time.
+type PolicyDef struct {
+	Name                  string            `json:"name"`
+	Description           string            `json:"description,omitempty"`
+	Active                bool              `json:"active,omitempty"`
+	MaxExecutionTime      string            `json:"max_execution_time,omitempty"` // Go duration string, e.g. "30s"
+	MaxMemoryMB           int64             `json:"max_memory_mb,omitempty"`
+	AllowedModules        []string          `json:"allowed_modules,omitempty"`
+	BlockedModules        []string          `json:"blocked_modules,omitempty"`
+	MaxFileOperations     int32             `json:"max_file_operations,omitempty"`
+	MaxNetworkConnections int32             `json:"max_network_connections,omitempty"`
+	AllowNetworkAccess    bool              `json:"allow_network_access,omitempty"`
+	AllowDebug            bool              `json:"allow_debug,omitempty"`
+	AllowPackageLoading   bool              `json:"allow_package_loading,omitempty"`
+	AllowRequire          bool              `json:"allow_require,omitempty"`
+	EnableSandbox         bool              `json:"enable_sandbox,omitempty"`
+	RestrictFilesystem    bool              `json:"restrict_filesystem,omitempty"`
+	RestrictNetwork       bool              `json:"restrict_network,omitempty"`
+	CustomRules           map[string]string `json:"custom_rules,omitempty"`
 }
 
 func DefaultConfig() *Config {

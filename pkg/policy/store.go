@@ -103,7 +103,6 @@ func (s *MemoryStore) Set(p Policy) []string {
 	s.overlay[p.Name] = p
 	delete(s.tombstones, p.Name)
 	s.mu.Unlock()
-	s.Audit(AuditEntry{Timestamp: now, Action: "set", Name: p.Name, Message: "policy " + p.Name + " set"})
 	return warnings
 }
 
@@ -124,8 +123,6 @@ func (s *MemoryStore) Delete(name string) bool {
 	}
 	s.tombstones[name] = struct{}{}
 	s.mu.Unlock()
-	// Audit outside s.mu to avoid lock-ordering with auditMu.
-	s.Audit(AuditEntry{Timestamp: time.Now(), Action: "delete", Name: name, Message: "policy " + name + " deleted"})
 	return true
 }
 

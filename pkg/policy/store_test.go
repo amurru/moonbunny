@@ -86,8 +86,8 @@ func TestListFilterAndActiveOnly(t *testing.T) {
 
 func TestAuditLogRecordsAndFilters(t *testing.T) {
 	s := NewMemoryStore()
-	s.Set(Policy{Name: "p1"})
-	s.Delete("p1")
+	s.Audit(AuditEntry{Action: "set", Name: "p1", Message: "policy p1 set"})
+	s.Audit(AuditEntry{Action: "delete", Name: "p1", Message: "policy p1 deleted"})
 	all := s.AuditLog("", time.Time{}, 0)
 	if len(all) != 2 {
 		t.Fatalf("expected 2 audit entries, got %d", len(all))

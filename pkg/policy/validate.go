@@ -1,9 +1,9 @@
 package policy
 
 // Validate checks a policy. Non-empty errs means the caller must reject the
-// policy; warnings are advisory. Because SP1 does not enforce any field,
-// restriction/sandbox fields are accepted but produce a warning noting they
-// are not yet enforced (SP2/SP3).
+// policy; warnings are advisory. As of SP2, execution time and operation
+// counters are enforced; max_memory_mb and the capability/sandbox fields are
+// still advisory (memory has no gopher-lua primitive; sandbox is SP3).
 func Validate(p Policy) (errs []string, warnings []string) {
 	if p.Name == "" {
 		errs = append(errs, "policy name is required")
@@ -37,14 +37,8 @@ func Validate(p Policy) (errs []string, warnings []string) {
 	if len(p.BlockedModules) > 0 {
 		warnings = append(warnings, "blocked_modules accepted but not enforced until SP3")
 	}
-	if p.MaxExecutionTime > 0 {
-		warnings = append(warnings, "max_execution_time accepted but not enforced until SP2")
-	}
 	if p.MaxMemoryMB > 0 {
-		warnings = append(warnings, "max_memory_mb accepted but not enforced until SP2")
-	}
-	if p.MaxFileOperations > 0 || p.MaxNetworkConnections > 0 {
-		warnings = append(warnings, "operation counters accepted but not enforced until SP2")
+		warnings = append(warnings, "max_memory_mb accepted but not enforced (no gopher-lua memory primitive; deferred)")
 	}
 	return errs, warnings
 }

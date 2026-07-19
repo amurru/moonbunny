@@ -817,7 +817,7 @@ func (s *Server) CallRegisteredTool(name string, args map[string]string) (string
 // ============================================================================
 
 // Execute runs a single request synchronously and records it in the history.
-func (s *Server) Execute(_ context.Context, req *pb.ExecuteRequest) (*pb.ExecuteResponse, error) {
+func (s *Server) Execute(gctx context.Context, req *pb.ExecuteRequest) (*pb.ExecuteResponse, error) {
 	source, err := s.resolveSource(req.ScriptName, req.Source, "")
 	if err != nil {
 		execID := fmt.Sprintf("exec-%d", time.Now().UnixNano())
@@ -831,11 +831,12 @@ func (s *Server) Execute(_ context.Context, req *pb.ExecuteRequest) (*pb.Execute
 		return &pb.ExecuteResponse{ExecutionId: execID, Result: result}, nil
 	}
 
-	execID := fmt.Sprintf("exec-%d", time.Now().UnixNano())
-	ctx, cancel := context.WithCancel(context.Background())
-	if req.Options != nil && req.Options.Timeout != nil {
-		ctx, cancel = context.WithTimeout(context.Background(), req.Options.Timeout.AsDuration())
+	ctx, cancel, enf, pol, perr := s.prepareExecCtx(req)
+	if perr != nil {
+		return nil, perr
 	}
+
+	execID := fmt.Sprintf("exec-%d", time.Now().UnixNano())
 	ae := &activeExecution{
 		id:           execID,
 		scriptName:   req.ScriptName,
@@ -853,6 +854,7 @@ func (s *Server) Execute(_ context.Context, req *pb.ExecuteRequest) (*pb.Execute
 		defer close(ae.done)
 		resp := s.executeOne(ctx, source, req)
 		ae.result = resp.Result
+		s.recordPolicyViolations(gctx, enf, pol, ctx, req)
 		s.record(execID, req, resp.Result, ae.startedAt)
 		s.activeMu.Lock()
 		delete(s.activeExecutions, execID)
@@ -893,13 +895,14 @@ func (s *Server) ExecuteStream(req *pb.ExecuteRequest, stream pb.ExecutionServic
 	})
 	defer s.engine.SetOutputSink(nil)
 
+	gctx := stream.Context()
+	ctx, cancel, enf, pol, perr := s.prepareExecCtx(req)
+	if perr != nil {
+		return perr
+	}
+
 	execID := fmt.Sprintf("exec-%d", time.Now().UnixNano())
 	start := time.Now()
-
-	ctx, cancel := context.WithCancel(context.Background())
-	if req.Options != nil && req.Options.Timeout != nil {
-		ctx, cancel = context.WithTimeout(context.Background(), req.Options.Timeout.AsDuration())
-	}
 	ae := &activeExecution{
 		id:           execID,
 		scriptName:   req.ScriptName,
@@ -974,6 +977,7 @@ func (s *Server) ExecuteStream(req *pb.ExecuteRequest, stream pb.ExecutionServic
 		s.log(remote.LevelInfo, fmt.Sprintf("streamed (%s) in %s", req.ScriptName, time.Since(start)))
 	}
 
+	s.recordPolicyViolations(gctx, enf, pol, ctx, req)
 	s.record(execID, req, result, start)
 
 	return stream.Send(&pb.ExecuteStreamResponse{
@@ -985,7 +989,7 @@ func (s *Server) ExecuteStream(req *pb.ExecuteRequest, stream pb.ExecutionServic
 
 // ExecuteBatch runs each request in sequence (the engine is a single VM) and
 // aggregates the counts.
-func (s *Server) ExecuteBatch(_ context.Context, req *pb.ExecuteBatchRequest) (*pb.ExecuteBatchResponse, error) {
+func (s *Server) ExecuteBatch(gctx context.Context, req *pb.ExecuteBatchRequest) (*pb.ExecuteBatchResponse, error) {
 	start := time.Now()
 	responses := make([]*pb.ExecuteResponse, 0, len(req.Requests))
 	var successful, failed int32
@@ -1006,7 +1010,24 @@ func (s *Server) ExecuteBatch(_ context.Context, req *pb.ExecuteBatchRequest) (*
 			failed++
 			continue
 		}
-		resp := s.executeOne(context.Background(), source, r)
+		ctx, cancel, enf, pol, perr := s.prepareExecCtx(r)
+		if perr != nil {
+			resp := &pb.ExecuteResponse{
+				ExecutionId: fmt.Sprintf("exec-%d", time.Now().UnixNano()),
+				Result: &pb.ExecutionResult{
+					Status:      pb.ExecutionStatus_EXECUTION_STATUS_FAILED,
+					Error:       status.Convert(perr).Message(),
+					StartedAt:   timestamppb.Now(),
+					CompletedAt: timestamppb.Now(),
+				},
+			}
+			responses = append(responses, resp)
+			failed++
+			continue
+		}
+		resp := s.executeOne(ctx, source, r)
+		s.recordPolicyViolations(gctx, enf, pol, ctx, r)
+		cancel()
 		resp.ExecutionId = fmt.Sprintf("exec-%d", time.Now().UnixNano())
 		responses = append(responses, resp)
 		if resp.Result.Status == pb.ExecutionStatus_EXECUTION_STATUS_COMPLETED {

@@ -1,8 +1,10 @@
 // Package grpc implements moonbunny's gRPC server. It hosts the ScriptService,
 // ExecutionService, StatusService, and ToolRegistryService defined in
 // proto/moonbunny.proto, backed by an embedded Lua engine. All five generated
-// services are registered, including PolicyService (management plane only -
-// policy fields are stored and audited but not yet enforced against execution).
+// services are registered, including PolicyService: policies are stored,
+// audited, and (SP2) enforced against execution for max_execution_time and the
+// file/network operation counters when bound via ExecuteRequest.policy_override;
+// max_memory_mb and the capability/sandbox fields remain advisory until SP3.
 package grpc
 
 import (

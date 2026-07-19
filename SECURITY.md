@@ -10,19 +10,25 @@ This document provides security best practices and guidelines for moonbunny deve
 4. **Fail Securely**: Default to deny, not allow
 5. **Audit Everything**: Log all security-relevant events
 
-## PolicyService (management plane)
+## PolicyService
 
 Moonbunny exposes `PolicyService` (`GetPolicy` / `ListPolicies` / `SetPolicy` /
 `DeletePolicy` / `GetPolicyAuditLog`) for managing named security policies. The
 system default posture is **open (opt-in full access)**: an execution with no
-policy bound runs unrestricted, exactly as before.
+`policy_override` bound runs unrestricted, exactly as before.
 
-As of this milestone, policies are **managed and audited but NOT yet enforced**
-- setting `enable_sandbox`, `restrict_filesystem`, module allow/block lists, or
-execution limits stores them and emits a warning, but does not yet restrict any
-Lua execution. Enforcement lands in subsequent milestones (SP2 execution limits,
-SP3 capability sandbox). `SetPolicy` response `warnings` flags every unenforced
-field.
+When an execution binds a policy via `ExecuteRequest.policy_override`, these
+fields are **enforced** against the Lua VM: `max_execution_time` (wall-clock
+timeout, including pure CPU loops), `max_file_operations`, and
+`max_network_connections`. A breach aborts the execution and appends a
+`violation` entry to the audit log (retrievable via `GetPolicyAuditLog`). An
+unknown `policy_override` name is rejected with `InvalidArgument`.
+
+Still **advisory only** (stored and warned, not enforced): `max_memory_mb` (no
+gopher-lua memory primitive) and the capability/sandbox fields (`enable_sandbox`,
+`restrict_filesystem`, `restrict_network`, `allow_*` module flags,
+`allowed_modules` / `blocked_modules`) - these land in SP3. `SetPolicy` response
+`warnings` flags every still-unenforced field.
 
 Base policies are defined at build time in the packed MBXC config (via `xiaotu`)
 and loaded read-only at startup; runtime `SetPolicy` / `DeletePolicy` changes are

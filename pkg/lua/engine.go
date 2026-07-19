@@ -274,6 +274,7 @@ func executeCommand(L *lua.LState) int {
 }
 
 func removeFile(L *lua.LState) int {
+	chargeFileOps(L)
 	path := L.CheckString(1)
 	err := os.Remove(path)
 	if err != nil {
@@ -286,6 +287,7 @@ func removeFile(L *lua.LState) int {
 }
 
 func renameFile(L *lua.LState) int {
+	chargeFileOps(L)
 	oldPath := L.CheckString(1)
 	newPath := L.CheckString(2)
 	err := os.Rename(oldPath, newPath)
@@ -299,6 +301,7 @@ func renameFile(L *lua.LState) int {
 }
 
 func readFile(L *lua.LState) int {
+	chargeFileOps(L)
 	path := L.CheckString(1)
 	data, err := os.ReadFile(path)
 	if err != nil {
@@ -311,6 +314,7 @@ func readFile(L *lua.LState) int {
 }
 
 func writeFile(L *lua.LState) int {
+	chargeFileOps(L)
 	path := L.CheckString(1)
 	content := L.CheckString(2)
 	err := os.WriteFile(path, []byte(content), 0644)
@@ -324,6 +328,7 @@ func writeFile(L *lua.LState) int {
 }
 
 func fileExists(L *lua.LState) int {
+	chargeFileOps(L)
 	path := L.CheckString(1)
 	_, err := os.Stat(path)
 	if err != nil {
@@ -340,6 +345,7 @@ func fileExists(L *lua.LState) int {
 }
 
 func listFiles(L *lua.LState) int {
+	chargeFileOps(L)
 	path := L.CheckString(1)
 	entries, err := os.ReadDir(path)
 	if err != nil {
@@ -358,6 +364,7 @@ func listFiles(L *lua.LState) int {
 }
 
 func httpGet(L *lua.LState) int {
+	chargeNetOps(L)
 	url := L.CheckString(1)
 	cmd := exec.Command("curl", "-s", url)
 	output, err := cmd.CombinedOutput()
@@ -371,6 +378,7 @@ func httpGet(L *lua.LState) int {
 }
 
 func httpPost(L *lua.LState) int {
+	chargeNetOps(L)
 	url := L.CheckString(1)
 	data := L.CheckString(2)
 	cmd := exec.Command("curl", "-s", "-X", "POST", "-d", data, url)
@@ -385,6 +393,7 @@ func httpPost(L *lua.LState) int {
 }
 
 func dnsLookup(L *lua.LState) int {
+	chargeNetOps(L)
 	hostname := L.CheckString(1)
 	cmd := exec.Command("nslookup", hostname)
 	output, err := cmd.CombinedOutput()

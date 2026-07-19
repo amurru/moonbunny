@@ -56,3 +56,46 @@ func TestTimeoutInterruptsCPULoop(t *testing.T) {
 		t.Fatal("expected timeout error for CPU loop, got nil")
 	}
 }
+
+func TestFileOpCounterBreaches(t *testing.T) {
+	e, err := NewEngine()
+	if err != nil {
+		t.Fatalf("NewEngine: %v", err)
+	}
+	defer e.Close()
+	e.RegisterIOModule()
+	enf := NewEnforcement(Limits{MaxFileOps: 3})
+	ctx := WithEnforcement(context.Background(), enf)
+	_, err = e.Execute(ctx, `for i=1,10 do io.exists("/") end`)
+	if err == nil {
+		t.Fatal("expected breach error, got nil")
+	}
+	if !enf.Breached() || !strings.Contains(enf.Reason(), "max_file_operations") {
+		t.Fatalf("breach not recorded: breached=%v reason=%q", enf.Breached(), enf.Reason())
+	}
+}
+
+func TestCounterIsolationPerExecution(t *testing.T) {
+	e, err := NewEngine()
+	if err != nil {
+		t.Fatalf("NewEngine: %v", err)
+	}
+	defer e.Close()
+	e.RegisterIOModule()
+
+	// First execution with a tight limit breaches.
+	enf1 := NewEnforcement(Limits{MaxFileOps: 1})
+	if _, err := e.Execute(WithEnforcement(context.Background(), enf1), `io.exists("/"); io.exists("/")`); err == nil {
+		t.Fatal("expected first execution to breach")
+	}
+	if !enf1.Breached() {
+		t.Fatal("first execution should have breached")
+	}
+
+	// A fresh enforcement for the next execution starts clean (state is
+	// per-context, not carried on the shared LState).
+	enf2 := NewEnforcement(Limits{MaxFileOps: 100})
+	if _, err := e.Execute(WithEnforcement(context.Background(), enf2), `io.exists("/")`); err != nil || enf2.Breached() {
+		t.Fatalf("second execution should be clean: err=%v breached=%v", err, enf2.Breached())
+	}
+}

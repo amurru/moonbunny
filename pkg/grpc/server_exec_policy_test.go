@@ -200,12 +200,80 @@ func TestExecuteBlockedModulesDropsDebug(t *testing.T) {
 func TestExecuteDefaultOpenKeepsAllModules(t *testing.T) {
 	ctx, conn := newTestClient(t)
 	ec := pb.NewExecutionServiceClient(conn)
-	// No override -> open default: debug is present (not nil).
-	resp, err := ec.Execute(ctx, &pb.ExecuteRequest{Source: `print(tostring(debug ~= nil))`})
+	// No override -> open default: the escape-hatch globals are all present
+	// (positive control for the sandbox/restrict drop).
+	resp, err := ec.Execute(ctx, &pb.ExecuteRequest{
+		Source: `print(tostring(os ~= nil and system ~= nil and debug ~= nil and require ~= nil and package ~= nil))`,
+	})
 	if err != nil {
 		t.Fatalf("Execute: %v", err)
 	}
 	if !strings.Contains(resp.Result.GetOutput(), "true") {
-		t.Fatalf("debug should be present under open default, got %q", resp.Result.GetOutput())
+		t.Fatalf("escape-hatch globals should be present under open default, got %q", resp.Result.GetOutput())
+	}
+}
+
+func TestExecuteSandboxDropsEscapeHatches(t *testing.T) {
+	// Every escape-hatch global must be nil under enable_sandbox. Table-driven
+	// so a regression that drops only some fails loudly.
+	escape := []string{"os", "system", "debug", "require", "package", "dofile", "loadfile", "load", "loadstring"}
+	ctx, conn := newTestClient(t)
+	ec := pb.NewExecutionServiceClient(conn)
+	pc := pb.NewPolicyServiceClient(conn)
+	setExecTestPolicy(t, ctx, pc, "sbx", &pb.SecurityPolicy{Name: "sbx", Active: true, EnableSandbox: true})
+	for _, g := range escape {
+		resp, err := ec.Execute(ctx, &pb.ExecuteRequest{
+			Source:         fmt.Sprintf("print(tostring(%s == nil))", g),
+			PolicyOverride: "sbx",
+		})
+		if err != nil {
+			t.Fatalf("Execute %s: %v", g, err)
+		}
+		if !strings.Contains(resp.Result.GetOutput(), "true") {
+			t.Errorf("enable_sandbox should drop %q, got %q", g, resp.Result.GetOutput())
+		}
+	}
+}
+
+func TestExecuteSandboxAllowDebugReGrants(t *testing.T) {
+	ctx, conn := newTestClient(t)
+	ec := pb.NewExecutionServiceClient(conn)
+	pc := pb.NewPolicyServiceClient(conn)
+	setExecTestPolicy(t, ctx, pc, "dbg", &pb.SecurityPolicy{
+		Name: "dbg", Active: true, EnableSandbox: true, AllowDebug: true,
+	})
+	resp, err := ec.Execute(ctx, &pb.ExecuteRequest{
+		Source: `print(tostring(debug ~= nil))`, PolicyOverride: "dbg",
+	})
+	if err != nil {
+		t.Fatalf("Execute: %v", err)
+	}
+	if !strings.Contains(resp.Result.GetOutput(), "true") {
+		t.Fatalf("allow_debug should re-grant debug under sandbox, got %q", resp.Result.GetOutput())
+	}
+}
+
+// TestExecuteRestrictFilesystemBlocksStdlibEscape guards Critical #2: under
+// restrict_filesystem alone (no sandbox), the stdlib fs/process escape hatches
+// (package.loaded.io, os.execute, load*, etc.) must be dropped so the fs
+// allowlist is a real boundary, not theatre.
+func TestExecuteRestrictFilesystemBlocksStdlibEscape(t *testing.T) {
+	ctx, conn := newTestClient(t)
+	ec := pb.NewExecutionServiceClient(conn)
+	pc := pb.NewPolicyServiceClient(conn)
+	dir := t.TempDir()
+	setExecTestPolicy(t, ctx, pc, "fsonly", &pb.SecurityPolicy{
+		Name: "fsonly", Active: true, RestrictFilesystem: true,
+		CustomRules: map[string]string{"fs_allow": dir},
+	})
+	resp, err := ec.Execute(ctx, &pb.ExecuteRequest{
+		Source: `print(tostring(package == nil and os == nil and require == nil and system == nil))`,
+		PolicyOverride: "fsonly",
+	})
+	if err != nil {
+		t.Fatalf("Execute: %v", err)
+	}
+	if !strings.Contains(resp.Result.GetOutput(), "true") {
+		t.Fatalf("restrict_filesystem should drop package/os/require/system, got %q", resp.Result.GetOutput())
 	}
 }

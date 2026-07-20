@@ -24,12 +24,13 @@ func Validate(p Policy) (errs []string, warnings []string) {
 		errs = append(errs, "max_network_connections must be >= 0")
 	}
 
-	// restrict_filesystem without an fs_allow allowlist denies every fs op -
-	// surface that as guidance so the author does not configure a policy that
-	// silently blocks all filesystem access.
-	if p.RestrictFilesystem {
+	// restrict_filesystem (or enable_sandbox, which implies it) without an
+	// fs_allow allowlist denies every fs op - surface that as guidance so the
+	// author does not configure a policy that silently blocks all filesystem
+	// access.
+	if p.RestrictFilesystem || p.EnableSandbox {
 		if v, ok := p.CustomRules["fs_allow"]; !ok || strings.TrimSpace(v) == "" {
-			warnings = append(warnings, "restrict_filesystem set with no fs_allow in custom_rules -> all filesystem operations denied")
+			warnings = append(warnings, "restrict_filesystem/enable_sandbox set with no fs_allow in custom_rules -> all filesystem operations denied")
 		}
 	}
 	if p.MaxMemoryMB > 0 {

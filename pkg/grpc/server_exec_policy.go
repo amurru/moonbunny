@@ -14,10 +14,16 @@ import (
 	pb "shodow/moonbunny/proto"
 )
 
-// sandboxBaselineGlobals are dropped under enable_sandbox: process/code-load
-// and introspection escape hatches. allow_debug / allow_require /
-// allow_package_loading re-grant debug / require / package respectively.
-var sandboxBaselineGlobals = []string{
+// escapeHatchGlobals are dropped whenever ANY capability restriction is active
+// (restrict_filesystem, restrict_network, or enable_sandbox). They are the
+// stdlib surfaces that bypass Moonbunny's gated io/system/network callbacks:
+// os (os.execute/os.remove), system (system.execute), package+require and the
+// load*/dofile code-loaders (load code that reaches anything), debug
+// (debug.getregistry recovers dropped modules), and package.loaded.io (the
+// ungated stdlib io). Dropping them is what makes restrict_filesystem and
+// restrict_network real boundaries rather than theatre. Under enable_sandbox,
+// allow_debug / allow_require / allow_package_loading re-grant those three.
+var escapeHatchGlobals = []string{
 	"os", "system", "debug", "require", "package",
 	"dofile", "loadfile", "load", "loadstring",
 }
@@ -44,19 +50,26 @@ func deriveLimits(pol policystore.Policy) lua.Limits {
 	}
 
 	drop := map[string]struct{}{}
-	if pol.EnableSandbox {
-		for _, g := range sandboxBaselineGlobals {
+	// Any capability restriction drops the stdlib escape hatches so filesystem
+	// and network access is reachable only through Moonbunny's gated callbacks.
+	// Without this, restrict_filesystem is bypassable via package.loaded.io /
+	// os.execute / load*, and restrict_network via os.execute/system.execute.
+	if lim.RestrictFS || lim.RestrictNet {
+		for _, g := range escapeHatchGlobals {
 			drop[g] = struct{}{}
 		}
-		// allow_* under sandbox re-grant the named capability.
-		if pol.AllowDebug {
-			delete(drop, "debug")
-		}
-		if pol.AllowRequire {
-			delete(drop, "require")
-		}
-		if pol.AllowPackageLoading {
-			delete(drop, "package")
+		// allow_* re-grant a capability only inside the sandbox preset (not for
+		// granular restrict_filesystem/restrict_network, which must stay tight).
+		if pol.EnableSandbox {
+			if pol.AllowDebug {
+				delete(drop, "debug")
+			}
+			if pol.AllowRequire {
+				delete(drop, "require")
+			}
+			if pol.AllowPackageLoading {
+				delete(drop, "package")
+			}
 		}
 	}
 	for _, m := range pol.BlockedModules {

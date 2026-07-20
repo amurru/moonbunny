@@ -56,9 +56,11 @@ func TestSetPolicyDryRunDoesNotPersist(t *testing.T) {
 	ctx, conn := newTestClient(t)
 	pc := pb.NewPolicyServiceClient(conn)
 	res, err := pc.SetPolicy(ctx, &pb.SetPolicyRequest{
-		Name:    "dry",
-		DryRun:  true,
-		Policy:  &pb.SecurityPolicy{Name: "dry", EnableSandbox: true},
+		Name:   "dry",
+		DryRun: true,
+		// max_memory_mb is the one field still advisory in SP3, so dry_run
+		// surfaces a warning (capability/sandbox fields no longer warn).
+		Policy: &pb.SecurityPolicy{Name: "dry", MaxMemoryMb: 8},
 	})
 	if err != nil {
 		t.Fatalf("SetPolicy dry_run: %v", err)

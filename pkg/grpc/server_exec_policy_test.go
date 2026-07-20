@@ -2,6 +2,10 @@ package grpc_test
 
 import (
 	"context"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -90,5 +94,118 @@ func TestExecuteDefaultOpenUnrestricted(t *testing.T) {
 	}
 	if resp.Result.Status != pb.ExecutionStatus_EXECUTION_STATUS_COMPLETED {
 		t.Fatalf("expected completed under open default, got %s: %s", resp.Result.Status, resp.Result.GetError())
+	}
+}
+
+func TestExecuteSandboxBlocksNetworkAndDroppedGlobal(t *testing.T) {
+	ctx, conn := newTestClient(t)
+	ec := pb.NewExecutionServiceClient(conn)
+	pc := pb.NewPolicyServiceClient(conn)
+	setExecTestPolicy(t, ctx, pc, "box", &pb.SecurityPolicy{Name: "box", Active: true, EnableSandbox: true})
+
+	// network is blocked (denied before any subprocess runs).
+	r1, err := ec.Execute(ctx, &pb.ExecuteRequest{
+		Source: `network.dns_lookup("localhost")`, PolicyOverride: "box",
+	})
+	if err != nil {
+		t.Fatalf("Execute net: %v", err)
+	}
+	if r1.Result.Status == pb.ExecutionStatus_EXECUTION_STATUS_COMPLETED {
+		t.Fatal("network should be blocked under sandbox")
+	}
+
+	// a baseline-dropped global (os) is nil for the sandboxed execution.
+	r2, err := ec.Execute(ctx, &pb.ExecuteRequest{
+		Source: `print(tostring(os))`, PolicyOverride: "box",
+	})
+	if err != nil {
+		t.Fatalf("Execute os: %v", err)
+	}
+	if !strings.Contains(r2.Result.GetOutput(), "nil") {
+		t.Fatalf("os should be nil under sandbox, got %q", r2.Result.GetOutput())
+	}
+
+	// the network denial produced a violation audit entry.
+	log, err := pc.GetPolicyAuditLog(ctx, &pb.GetPolicyAuditLogRequest{Name: "box"})
+	if err != nil {
+		t.Fatalf("audit: %v", err)
+	}
+	var saw bool
+	for _, e := range log.Entries {
+		if e.Action == "violation" && e.Blocked {
+			saw = true
+		}
+	}
+	if !saw {
+		t.Fatal("expected a violation audit entry under sandbox")
+	}
+}
+
+func TestExecuteRestrictFilesystemAllowlist(t *testing.T) {
+	ctx, conn := newTestClient(t)
+	ec := pb.NewExecutionServiceClient(conn)
+	pc := pb.NewPolicyServiceClient(conn)
+	dir := t.TempDir()
+	inside := filepath.Join(dir, "ok.txt")
+	if err := os.WriteFile(inside, []byte("ok"), 0644); err != nil {
+		t.Fatalf("fixture: %v", err)
+	}
+	setExecTestPolicy(t, ctx, pc, "fs", &pb.SecurityPolicy{
+		Name: "fs", Active: true, RestrictFilesystem: true,
+		CustomRules: map[string]string{"fs_allow": dir},
+	})
+
+	// Allowlisted read completes.
+	r1, err := ec.Execute(ctx, &pb.ExecuteRequest{
+		Source: fmt.Sprintf("print(io.read(%q))", inside), PolicyOverride: "fs",
+	})
+	if err != nil {
+		t.Fatalf("Execute inside: %v", err)
+	}
+	if r1.Result.Status != pb.ExecutionStatus_EXECUTION_STATUS_COMPLETED || !strings.Contains(r1.Result.GetOutput(), "ok") {
+		t.Fatalf("allowlisted read should complete, got status=%s out=%q err=%q",
+			r1.Result.Status, r1.Result.GetOutput(), r1.Result.GetError())
+	}
+
+	// Off-allowlist read denied.
+	r2, err := ec.Execute(ctx, &pb.ExecuteRequest{
+		Source: `print(io.read("/etc/hosts"))`, PolicyOverride: "fs",
+	})
+	if err != nil {
+		t.Fatalf("Execute outside: %v", err)
+	}
+	if r2.Result.Status == pb.ExecutionStatus_EXECUTION_STATUS_COMPLETED {
+		t.Fatal("off-allowlist read should be denied")
+	}
+}
+
+func TestExecuteBlockedModulesDropsDebug(t *testing.T) {
+	ctx, conn := newTestClient(t)
+	ec := pb.NewExecutionServiceClient(conn)
+	pc := pb.NewPolicyServiceClient(conn)
+	setExecTestPolicy(t, ctx, pc, "nodbg", &pb.SecurityPolicy{
+		Name: "nodbg", Active: true, BlockedModules: []string{"debug"},
+	})
+	resp, err := ec.Execute(ctx, &pb.ExecuteRequest{
+		Source: `print(tostring(debug))`, PolicyOverride: "nodbg",
+	})
+	if err != nil {
+		t.Fatalf("Execute: %v", err)
+	}
+	if !strings.Contains(resp.Result.GetOutput(), "nil") {
+		t.Fatalf("debug should be nil under blocked_modules, got %q", resp.Result.GetOutput())
+	}
+}
+
+func TestExecuteDefaultOpenKeepsAllModules(t *testing.T) {
+	ctx, conn := newTestClient(t)
+	ec := pb.NewExecutionServiceClient(conn)
+	// No override -> open default: debug is present (not nil).
+	resp, err := ec.Execute(ctx, &pb.ExecuteRequest{Source: `print(tostring(debug ~= nil))`})
+	if err != nil {
+		t.Fatalf("Execute: %v", err)
+	}
+	if !strings.Contains(resp.Result.GetOutput(), "true") {
+		t.Fatalf("debug should be present under open default, got %q", resp.Result.GetOutput())
 	}
 }

@@ -2,6 +2,8 @@ package grpc
 
 import (
 	"context"
+	"sort"
+	"strings"
 	"time"
 
 	"google.golang.org/grpc/codes"
@@ -11,6 +13,91 @@ import (
 	policystore "shodow/moonbunny/pkg/policy"
 	pb "shodow/moonbunny/proto"
 )
+
+// sandboxBaselineGlobals are dropped under enable_sandbox: process/code-load
+// and introspection escape hatches. allow_debug / allow_require /
+// allow_package_loading re-grant debug / require / package respectively.
+var sandboxBaselineGlobals = []string{
+	"os", "system", "debug", "require", "package",
+	"dofile", "loadfile", "load", "loadstring",
+}
+
+// knownModules is the universe used by allowed_modules deny-rest. When a
+// policy sets a non-empty allowed_modules, every known module not in the set is
+// dropped for the execution.
+var knownModules = []string{
+	"io", "os", "string", "table", "math", "debug",
+	"coroutine", "channel", "package", "system", "network",
+}
+
+// deriveLimits maps a resolved policy into SP2 counters + SP3 capability caps.
+// The open built-in default (all-zero) yields an unrestricted Limits - that is
+// how default-open is preserved: capability fields are only interpreted on a
+// bound policy, and the allow_* booleans only inside enable_sandbox.
+func deriveLimits(pol policystore.Policy) lua.Limits {
+	lim := lua.Limits{
+		MaxFileOps:  pol.MaxFileOperations,
+		MaxNetOps:   pol.MaxNetworkConnections,
+		RestrictFS:  pol.RestrictFilesystem || pol.EnableSandbox,
+		RestrictNet: pol.RestrictNetwork || pol.EnableSandbox,
+		FSAllow:     parseFSAllow(pol.CustomRules),
+	}
+
+	drop := map[string]struct{}{}
+	if pol.EnableSandbox {
+		for _, g := range sandboxBaselineGlobals {
+			drop[g] = struct{}{}
+		}
+		// allow_* under sandbox re-grant the named capability.
+		if pol.AllowDebug {
+			delete(drop, "debug")
+		}
+		if pol.AllowRequire {
+			delete(drop, "require")
+		}
+		if pol.AllowPackageLoading {
+			delete(drop, "package")
+		}
+	}
+	for _, m := range pol.BlockedModules {
+		drop[m] = struct{}{}
+	}
+	if len(pol.AllowedModules) > 0 {
+		allow := make(map[string]struct{}, len(pol.AllowedModules))
+		for _, m := range pol.AllowedModules {
+			allow[m] = struct{}{}
+		}
+		for _, m := range knownModules {
+			if _, ok := allow[m]; !ok {
+				drop[m] = struct{}{}
+			}
+		}
+	}
+	for g := range drop {
+		lim.DropGlobals = append(lim.DropGlobals, g)
+	}
+	sort.Strings(lim.DropGlobals) // deterministic for stable audit/test output
+	return lim
+}
+
+// parseFSAllow reads custom_rules["fs_allow"]: newline- and/or comma-separated
+// path prefixes. Returns nil when absent or empty (deny-all when RestrictFS).
+func parseFSAllow(rules map[string]string) []string {
+	v, ok := rules["fs_allow"]
+	if !ok || v == "" {
+		return nil
+	}
+	var out []string
+	for _, line := range strings.Split(v, "\n") {
+		for _, entry := range strings.Split(line, ",") {
+			entry = strings.TrimSpace(entry)
+			if entry != "" {
+				out = append(out, entry)
+			}
+		}
+	}
+	return out
+}
 
 // resolvePolicy maps an ExecuteRequest's policy_override to an effective policy.
 // An empty override resolves to the open built-in default. A non-empty name that
@@ -51,10 +138,7 @@ func (s *Server) prepareExecCtx(req *pb.ExecuteRequest) (context.Context, contex
 	if err != nil {
 		return nil, nil, nil, policystore.Policy{}, err
 	}
-	enf := lua.NewEnforcement(lua.Limits{
-		MaxFileOps: pol.MaxFileOperations,
-		MaxNetOps:  pol.MaxNetworkConnections,
-	})
+	enf := lua.NewEnforcement(deriveLimits(pol))
 	ctx, cancel := context.WithCancel(context.Background())
 	if t := execTimeout(req, pol); t > 0 {
 		ctx, cancel = context.WithTimeout(context.Background(), t)

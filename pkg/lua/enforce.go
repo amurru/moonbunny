@@ -3,16 +3,31 @@ package lua
 import (
 	"context"
 	"fmt"
+	"path/filepath"
+	"strings"
 
 	lua "github.com/yuin/gopher-lua"
 )
 
 // Limits are the static per-execution caps derived from a security policy. A
-// zero value means unlimited. pkg/lua owns this type to keep the engine
-// decoupled from pkg/policy; the gRPC layer maps policy.Policy -> Limits.
+// zero value means unlimited/unrestricted (default-open). pkg/lua owns this
+// type to keep the engine decoupled from pkg/policy; the gRPC layer maps
+// policy.Policy -> Limits.
 type Limits struct {
+	// SP2 quantitative counters (0 = unlimited).
 	MaxFileOps int32
 	MaxNetOps  int32
+
+	// SP3 capability caps. Zero values = unrestricted (default-open).
+	// RestrictFS gates io.* and system fs callbacks; when set, a target path
+	// (cleaned + absolutized) must equal or sit under an FSAllow prefix, else
+	// the op is denied. Empty FSAllow + RestrictFS = deny all fs ops.
+	RestrictFS  bool
+	FSAllow     []string
+	RestrictNet bool
+	// DropGlobals are global names nil'd for the duration of one execution via
+	// snapshot/restore (module tables and base-lib function names alike).
+	DropGlobals []string
 }
 
 // Enforcement carries the live per-execution counters and breach state. It is
@@ -100,5 +115,84 @@ func chargeNetOps(L *lua.LState) {
 		e.breached = true
 		e.reason = fmt.Sprintf("policy violation: max_network_connections (%d) exceeded", e.limits.MaxNetOps)
 		L.RaiseError("%s", e.reason)
+	}
+}
+
+// dropGlobals returns the per-execution global-drop list, or nil. Used by the
+// engine run methods to apply snapshot/restore. Keeps Enforcement.limits
+// encapsulated within pkg/lua.
+func (e *Enforcement) dropGlobals() []string {
+	if e == nil {
+		return nil
+	}
+	return e.limits.DropGlobals
+}
+
+// checkFS enforces the filesystem allowlist. No-op when no Enforcement is
+// attached to the context or RestrictFS is false (default-open). When
+// RestrictFS, path (cleaned and made absolute) must equal or sit under an
+// FSAllow prefix; otherwise the execution is marked breached and a Lua error
+// is raised (which SP2's recordPolicyViolations audits as a violation).
+func checkFS(L *lua.LState, path string) {
+	ctx := L.Context()
+	if ctx == nil {
+		return
+	}
+	e := EnforcementFromContext(ctx)
+	if e == nil || !e.limits.RestrictFS {
+		return
+	}
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		abs = filepath.Clean(path)
+	}
+	abs = filepath.Clean(abs)
+	for _, prefix := range e.limits.FSAllow {
+		p, perr := filepath.Abs(prefix)
+		if perr != nil {
+			p = filepath.Clean(prefix)
+		}
+		p = filepath.Clean(p)
+		if abs == p || strings.HasPrefix(abs, p+string(filepath.Separator)) {
+			return
+		}
+	}
+	e.breached = true
+	e.reason = fmt.Sprintf("policy violation: filesystem access denied: %s", path)
+	L.RaiseError("%s", e.reason)
+}
+
+// checkNet enforces the network block. No-op when no Enforcement is attached
+// or RestrictNet is false. When RestrictNet, breach + RaiseError.
+func checkNet(L *lua.LState) {
+	ctx := L.Context()
+	if ctx == nil {
+		return
+	}
+	e := EnforcementFromContext(ctx)
+	if e == nil || !e.limits.RestrictNet {
+		return
+	}
+	e.breached = true
+	e.reason = "policy violation: network access denied"
+	L.RaiseError("%s", e.reason)
+}
+
+// applyDropGlobals snapshots each named global, sets it to nil, and returns a
+// restore closure the caller MUST defer. Empty names yields a no-op closure.
+// Must be called under the engine lock (the shared LState is serialized by it).
+func applyDropGlobals(L *lua.LState, names []string) func() {
+	if len(names) == 0 {
+		return func() {}
+	}
+	saved := make([]lua.LValue, len(names))
+	for i, n := range names {
+		saved[i] = L.GetGlobal(n)
+		L.SetGlobal(n, lua.LNil)
+	}
+	return func() {
+		for i, n := range names {
+			L.SetGlobal(n, saved[i])
+		}
 	}
 }

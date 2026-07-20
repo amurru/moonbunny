@@ -2,6 +2,7 @@ package lua
 
 import (
 	"context"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -97,5 +98,81 @@ func TestCounterIsolationPerExecution(t *testing.T) {
 	enf2 := NewEnforcement(Limits{MaxFileOps: 100})
 	if _, err := e.Execute(WithEnforcement(context.Background(), enf2), `io.exists("/")`); err != nil || enf2.Breached() {
 		t.Fatalf("second execution should be clean: err=%v breached=%v", err, enf2.Breached())
+	}
+}
+
+// runUnderPCall invokes f as a Lua function under a protected call so a
+// L.RaiseError inside it surfaces as a returned error (the same path the engine
+// takes via DoString/PCall) rather than a panic.
+func runUnderPCall(L *lua.LState, f func(*lua.LState) int) error {
+	L.Push(L.NewFunction(f))
+	return L.PCall(0, 0, nil)
+}
+
+func TestCheckFSAllowsAndDenies(t *testing.T) {
+	L := lua.NewState()
+	defer L.Close()
+	dir := t.TempDir()
+	enf := NewEnforcement(Limits{RestrictFS: true, FSAllow: []string{dir}})
+	L.SetContext(WithEnforcement(context.Background(), enf))
+
+	// Inside allowlist: no error, no breach.
+	inside := filepath.Join(dir, "ok.txt")
+	if err := runUnderPCall(L, func(L *lua.LState) int { checkFS(L, inside); return 0 }); err != nil {
+		t.Fatalf("inside path should be allowed: %v", err)
+	}
+	if enf.Breached() {
+		t.Fatal("inside path should not breach")
+	}
+
+	// Outside allowlist: error + breach.
+	if err := runUnderPCall(L, func(L *lua.LState) int { checkFS(L, "/etc/hosts"); return 0 }); err == nil {
+		t.Fatal("expected error for outside path")
+	}
+	if !enf.Breached() || !strings.Contains(enf.Reason(), "filesystem access denied") {
+		t.Fatalf("expected fs breach: breached=%v reason=%q", enf.Breached(), enf.Reason())
+	}
+}
+
+func TestCheckNetDeniesWhenRestricted(t *testing.T) {
+	L := lua.NewState()
+	defer L.Close()
+	enf := NewEnforcement(Limits{RestrictNet: true})
+	L.SetContext(WithEnforcement(context.Background(), enf))
+	err := runUnderPCall(L, func(L *lua.LState) int { checkNet(L); return 0 })
+	if err == nil || !enf.Breached() || !strings.Contains(enf.Reason(), "network access denied") {
+		t.Fatalf("expected net breach: err=%v breached=%v reason=%q", err, enf.Breached(), enf.Reason())
+	}
+}
+
+func TestCheckNoOpWithoutEnforcement(t *testing.T) {
+	L := lua.NewState()
+	defer L.Close()
+	// No enforcement in context: both checks must be no-ops.
+	err := runUnderPCall(L, func(L *lua.LState) int { checkNet(L); checkFS(L, "/x"); return 0 })
+	if err != nil {
+		t.Fatalf("checks should be no-op without enforcement: %v", err)
+	}
+}
+
+func TestApplyDropGlobalsRestores(t *testing.T) {
+	L := lua.NewState()
+	defer L.Close()
+	L.SetGlobal("debug", lua.LString("SENTINEL"))
+
+	restore := applyDropGlobals(L, []string{"debug"})
+	if v := L.GetGlobal("debug"); v != lua.LNil {
+		t.Fatalf("debug should be nil during run, got %v", v)
+	}
+	restore()
+	if v := L.GetGlobal("debug"); v != lua.LString("SENTINEL") {
+		t.Fatalf("debug should be restored after run, got %v", v)
+	}
+
+	// Empty names -> no-op closure, nothing changes.
+	noop := applyDropGlobals(L, nil)
+	noop()
+	if v := L.GetGlobal("debug"); v != lua.LString("SENTINEL") {
+		t.Fatalf("debug should still be present after no-op drop, got %v", v)
 	}
 }

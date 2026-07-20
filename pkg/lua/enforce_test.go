@@ -243,3 +243,50 @@ func TestEngineNetRestrictionDenies(t *testing.T) {
 		t.Fatalf("expected net breach: breached=%v reason=%q", enf.Breached(), enf.Reason())
 	}
 }
+
+func TestEngineDropGlobalsForExecution(t *testing.T) {
+	e, err := NewEngine()
+	if err != nil {
+		t.Fatalf("NewEngine: %v", err)
+	}
+	defer e.Close()
+	// debug is opened by default (OpenLibs). Drop it for one execution only.
+	enf := NewEnforcement(Limits{DropGlobals: []string{"debug"}})
+	out, err := e.Execute(WithEnforcement(context.Background(), enf),
+		`print(tostring(debug))`)
+	if err != nil {
+		t.Fatalf("sandboxed exec err: %v", err)
+	}
+	if !strings.Contains(out, "nil") {
+		t.Fatalf("debug should be nil during sandboxed run, got %q", out)
+	}
+
+	// A subsequent unbound execution must see debug restored (not nil).
+	out2, err := e.Execute(context.Background(), `print(tostring(debug == nil))`)
+	if err != nil {
+		t.Fatalf("follow-up exec err: %v", err)
+	}
+	if strings.TrimSpace(out2) == "true" {
+		t.Fatalf("debug should be restored after sandboxed run, got %q", out2)
+	}
+}
+
+func TestEngineDropGlobalsRestoredAfterError(t *testing.T) {
+	e, err := NewEngine()
+	if err != nil {
+		t.Fatalf("NewEngine: %v", err)
+	}
+	defer e.Close()
+	enf := NewEnforcement(Limits{DropGlobals: []string{"debug"}})
+	// Script raises mid-run; the deferred restore must still fire.
+	if _, err := e.Execute(WithEnforcement(context.Background(), enf), `error("boom")`); err == nil {
+		t.Fatal("expected error from error()")
+	}
+	out, err := e.Execute(context.Background(), `print(tostring(debug == nil))`)
+	if err != nil {
+		t.Fatalf("follow-up exec err: %v", err)
+	}
+	if strings.TrimSpace(out) == "true" {
+		t.Fatalf("debug should be restored after errored sandboxed run, got %q", out)
+	}
+}

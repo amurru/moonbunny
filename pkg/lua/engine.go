@@ -153,6 +153,8 @@ func (e *Engine) Execute(ctx context.Context, code string) (string, error) {
 	defer e.mu.Unlock()
 	e.output.Reset()
 	e.L.SetContext(ctx)
+	restore := applyDropGlobals(e.L, EnforcementFromContext(ctx).dropGlobals())
+	defer restore()
 
 	err := e.L.DoString(code)
 	e.L.RemoveContext()
@@ -171,6 +173,8 @@ func (e *Engine) CallFunction(ctx context.Context, source, functionName string, 
 	e.output.Reset()
 	defer e.output.Reset()
 	e.L.SetContext(ctx)
+	restore := applyDropGlobals(e.L, EnforcementFromContext(ctx).dropGlobals())
+	defer restore()
 	defer e.L.RemoveContext()
 
 	if err := e.L.DoString(source); err != nil {
@@ -210,6 +214,8 @@ func (e *Engine) CallFunctionTable(ctx context.Context, source, functionName str
 	e.output.Reset()
 	defer e.output.Reset()
 	e.L.SetContext(ctx)
+	restore := applyDropGlobals(e.L, EnforcementFromContext(ctx).dropGlobals())
+	defer restore()
 	defer e.L.RemoveContext()
 
 	if err := e.L.DoString(source); err != nil {

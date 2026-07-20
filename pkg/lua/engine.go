@@ -276,6 +276,7 @@ func executeCommand(L *lua.LState) int {
 func removeFile(L *lua.LState) int {
 	chargeFileOps(L)
 	path := L.CheckString(1)
+	checkFS(L, path)
 	err := os.Remove(path)
 	if err != nil {
 		L.Push(lua.LFalse)
@@ -290,6 +291,8 @@ func renameFile(L *lua.LState) int {
 	chargeFileOps(L)
 	oldPath := L.CheckString(1)
 	newPath := L.CheckString(2)
+	checkFS(L, oldPath)
+	checkFS(L, newPath)
 	err := os.Rename(oldPath, newPath)
 	if err != nil {
 		L.Push(lua.LFalse)
@@ -303,6 +306,7 @@ func renameFile(L *lua.LState) int {
 func readFile(L *lua.LState) int {
 	chargeFileOps(L)
 	path := L.CheckString(1)
+	checkFS(L, path)
 	data, err := os.ReadFile(path)
 	if err != nil {
 		L.Push(lua.LNil)
@@ -317,6 +321,7 @@ func writeFile(L *lua.LState) int {
 	chargeFileOps(L)
 	path := L.CheckString(1)
 	content := L.CheckString(2)
+	checkFS(L, path)
 	err := os.WriteFile(path, []byte(content), 0644)
 	if err != nil {
 		L.Push(lua.LFalse)
@@ -330,6 +335,7 @@ func writeFile(L *lua.LState) int {
 func fileExists(L *lua.LState) int {
 	chargeFileOps(L)
 	path := L.CheckString(1)
+	checkFS(L, path)
 	_, err := os.Stat(path)
 	if err != nil {
 		if os.IsNotExist(err) {
@@ -347,6 +353,7 @@ func fileExists(L *lua.LState) int {
 func listFiles(L *lua.LState) int {
 	chargeFileOps(L)
 	path := L.CheckString(1)
+	checkFS(L, path)
 	entries, err := os.ReadDir(path)
 	if err != nil {
 		L.Push(lua.LNil)
@@ -365,6 +372,7 @@ func listFiles(L *lua.LState) int {
 
 func httpGet(L *lua.LState) int {
 	chargeNetOps(L)
+	checkNet(L)
 	url := L.CheckString(1)
 	cmd := exec.Command("curl", "-s", url)
 	output, err := cmd.CombinedOutput()
@@ -379,6 +387,7 @@ func httpGet(L *lua.LState) int {
 
 func httpPost(L *lua.LState) int {
 	chargeNetOps(L)
+	checkNet(L)
 	url := L.CheckString(1)
 	data := L.CheckString(2)
 	cmd := exec.Command("curl", "-s", "-X", "POST", "-d", data, url)
@@ -394,6 +403,7 @@ func httpPost(L *lua.LState) int {
 
 func dnsLookup(L *lua.LState) int {
 	chargeNetOps(L)
+	checkNet(L)
 	hostname := L.CheckString(1)
 	cmd := exec.Command("nslookup", hostname)
 	output, err := cmd.CombinedOutput()

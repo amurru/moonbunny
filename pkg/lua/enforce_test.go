@@ -2,6 +2,8 @@ package lua
 
 import (
 	"context"
+	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -174,5 +176,70 @@ func TestApplyDropGlobalsRestores(t *testing.T) {
 	noop()
 	if v := L.GetGlobal("debug"); v != lua.LString("SENTINEL") {
 		t.Fatalf("debug should still be present after no-op drop, got %v", v)
+	}
+}
+
+func TestEngineFSRestrictionDenies(t *testing.T) {
+	e, err := NewEngine()
+	if err != nil {
+		t.Fatalf("NewEngine: %v", err)
+	}
+	defer e.Close()
+	e.RegisterIOModule()
+	dir := t.TempDir()
+	enf := NewEnforcement(Limits{RestrictFS: true, FSAllow: []string{dir}})
+	// /etc/hosts is outside the allowlist -> denied before os.Stat runs.
+	_, err = e.Execute(WithEnforcement(context.Background(), enf),
+		fmt.Sprintf("io.exists(%q)", "/etc/hosts"))
+	if err == nil {
+		t.Fatal("expected fs denial error for off-allowlist path")
+	}
+	if !enf.Breached() || !strings.Contains(enf.Reason(), "filesystem access denied") {
+		t.Fatalf("expected fs breach: breached=%v reason=%q", enf.Breached(), enf.Reason())
+	}
+}
+
+func TestEngineFSRestrictionAllowsAllowlisted(t *testing.T) {
+	e, err := NewEngine()
+	if err != nil {
+		t.Fatalf("NewEngine: %v", err)
+	}
+	defer e.Close()
+	e.RegisterIOModule()
+	dir := t.TempDir()
+	target := filepath.Join(dir, "inside.txt")
+	if err := os.WriteFile(target, []byte("ok"), 0644); err != nil {
+		t.Fatalf("write fixture: %v", err)
+	}
+	enf := NewEnforcement(Limits{RestrictFS: true, FSAllow: []string{dir}})
+	out, err := e.Execute(WithEnforcement(context.Background(), enf),
+		fmt.Sprintf("print(io.read(%q))", target))
+	if err != nil {
+		t.Fatalf("allowlisted read should succeed: %v", err)
+	}
+	if !strings.Contains(out, "ok") {
+		t.Fatalf("expected to read fixture content, got %q", out)
+	}
+	if enf.Breached() {
+		t.Fatal("allowlisted read should not breach")
+	}
+}
+
+func TestEngineNetRestrictionDenies(t *testing.T) {
+	e, err := NewEngine()
+	if err != nil {
+		t.Fatalf("NewEngine: %v", err)
+	}
+	defer e.Close()
+	e.RegisterNetworkModule()
+	enf := NewEnforcement(Limits{RestrictNet: true})
+	// Denied before any nslookup subprocess runs.
+	_, err = e.Execute(WithEnforcement(context.Background(), enf),
+		`network.dns_lookup("localhost")`)
+	if err == nil {
+		t.Fatal("expected net denial error")
+	}
+	if !enf.Breached() || !strings.Contains(enf.Reason(), "network access denied") {
+		t.Fatalf("expected net breach: breached=%v reason=%q", enf.Breached(), enf.Reason())
 	}
 }

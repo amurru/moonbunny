@@ -2,9 +2,13 @@
 // ExecutionService, StatusService, and ToolRegistryService defined in
 // proto/moonbunny.proto, backed by an embedded Lua engine. All five generated
 // services are registered, including PolicyService: policies are stored,
-// audited, and (SP2) enforced against execution for max_execution_time and the
-// file/network operation counters when bound via ExecuteRequest.policy_override;
-// max_memory_mb and the capability/sandbox fields remain advisory until SP3.
+// audited, and enforced against execution when bound via
+// ExecuteRequest.policy_override. SP2 enforces the quantitative limits
+// (max_execution_time, max_file_operations, max_network_connections); SP3
+// enforces the capability/sandbox fields (enable_sandbox preset, restrict
+// filesystem + fs_allow allowlist, restrict_network, and module allow/block via
+// per-execution global snapshot/restore). Only max_memory_mb remains advisory
+// (gopher-lua has no memory primitive).
 package grpc
 
 import (

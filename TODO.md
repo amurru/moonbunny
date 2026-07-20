@@ -618,7 +618,7 @@ This document tracks features to implement and their subtasks. Mark items as don
 
 ## Not yet done (next priorities)
 
-- **PolicyService**: SP1 (management plane - store, 5 RPCs, MBXC config, audit) and SP2 (execution-limits enforcement - `policy_override` binding, `max_execution_time` / `max_file_operations` / `max_network_connections` enforced, violation audit) DONE. Remaining: SP3 capability sandbox (modules/fs/net allow+deny, `enable_sandbox`, `max_memory_mb`), SP4 MCP `tools/call` wiring + binding polish.
+- **PolicyService**: SP1 (management plane - store, 5 RPCs, MBXC config, audit), SP2 (execution-limits enforcement - `policy_override` binding, `max_execution_time` / `max_file_operations` / `max_network_connections` enforced, violation audit), and SP3 (capability sandbox - `enable_sandbox` preset, `restrict_filesystem` + `fs_allow` allowlist, `restrict_network`, module allow/block via per-execution global snapshot/restore; capability denials audited as violations) DONE. Remaining: SP4 MCP `tools/call` wiring + binding polish. `max_memory_mb` still deferred (no gopher-lua memory primitive).
 - **CancelExecution** and true async execution (requires running scripts in goroutines with cancellable contexts).
 - **`proto/lua/` services** (VM pool, sandbox, debugger, events) - no backing implementation; `make protogen-lua` generates them on demand.
 - **xiaotu `configure`** interactive mode (use individual subcommands for now).

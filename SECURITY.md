@@ -18,17 +18,46 @@ system default posture is **open (opt-in full access)**: an execution with no
 `policy_override` bound runs unrestricted, exactly as before.
 
 When an execution binds a policy via `ExecuteRequest.policy_override`, these
-fields are **enforced** against the Lua VM: `max_execution_time` (wall-clock
-timeout, including pure CPU loops), `max_file_operations`, and
-`max_network_connections`. A breach aborts the execution and appends a
-`violation` entry to the audit log (retrievable via `GetPolicyAuditLog`). An
-unknown `policy_override` name is rejected with `InvalidArgument`.
+fields are **enforced** against the Lua VM:
 
-Still **advisory only** (stored and warned, not enforced): `max_memory_mb` (no
-gopher-lua memory primitive) and the capability/sandbox fields (`enable_sandbox`,
-`restrict_filesystem`, `restrict_network`, `allow_*` module flags,
-`allowed_modules` / `blocked_modules`) - these land in SP3. `SetPolicy` response
-`warnings` flags every still-unenforced field.
+- **Execution limits (SP2):** `max_execution_time` (wall-clock timeout,
+  including pure CPU loops), `max_file_operations`, `max_network_connections`.
+  A breach aborts the execution and appends a `violation` entry to the audit
+  log (retrievable via `GetPolicyAuditLog`).
+- **Capability sandbox (SP3):**
+  - `enable_sandbox` - locked-down preset: restricts filesystem + network and
+    drops the escape-hatch globals (`os`, `system`, `debug`, `require`,
+    `package`, `dofile`/`loadfile`/`load`/`loadstring`). `allow_debug` /
+    `allow_require` / `allow_package_loading` re-grant those three inside the
+    sandbox.
+  - `restrict_filesystem` - `io.*` and `system` fs calls are denied unless the
+    target path is under a prefix listed in `custom_rules["fs_allow"]`
+    (newline/comma-separated, cleaned and absolutized). An empty allowlist
+    denies all filesystem access.
+  - `restrict_network` - `network.*` calls are denied.
+  - `allowed_modules` / `blocked_modules` - named Lua globals are dropped for
+    the execution via per-execution snapshot/restore. The VM uses one shared
+    LState, so dropped globals are nil'd for the bound run and restored
+    afterward; subsequent unbound runs are unaffected.
+
+A capability denial (filesystem or network) aborts the execution and appends a
+`violation` audit entry, just like a counter breach. An unknown
+`policy_override` name is rejected with `InvalidArgument`.
+
+**Default-open is preserved by derivation:** a bound policy only *adds*
+restrictions. The `allow_*` booleans are interpreted only inside `enable_sandbox`
+(proto bools cannot distinguish "unset" from "false"), so a policy that sets
+only, say, `max_file_operations` keeps every module and capability.
+
+Still **advisory only** (stored and warned, not enforced): `max_memory_mb`
+(gopher-lua v1.1.1 has no memory primitive). `SetPolicy` response `warnings`
+flags it, and also advises when `restrict_filesystem` is set with no `fs_allow`
+allowlist (which denies all filesystem operations).
+
+**Known limitation:** granular `restrict_filesystem` alone does not block the
+`system.execute` shell hatch - use `enable_sandbox` (which drops `system`) for
+full lockdown. The per-execution global drop is preventive, not a formal
+containment proof.
 
 Base policies are defined at build time in the packed MBXC config (via `xiaotu`)
 and loaded read-only at startup; runtime `SetPolicy` / `DeletePolicy` changes are

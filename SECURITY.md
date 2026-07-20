@@ -30,11 +30,18 @@ fields are **enforced** against the Lua VM:
     `package`, `dofile`/`loadfile`/`load`/`loadstring`). `allow_debug` /
     `allow_require` / `allow_package_loading` re-grant those three inside the
     sandbox.
-  - `restrict_filesystem` - `io.*` and `system` fs calls are denied unless the
-    target path is under a prefix listed in `custom_rules["fs_allow"]`
-    (newline/comma-separated, cleaned and absolutized). An empty allowlist
-    denies all filesystem access.
-  - `restrict_network` - `network.*` calls are denied.
+  - `restrict_filesystem` - filesystem access is confined to an allowlist:
+    `io.*` and `system` fs calls succeed only when the symlink-resolved,
+    absolutized target path is under a prefix listed in
+    `custom_rules["fs_allow"]` (newline/comma-separated). An empty allowlist
+    denies all filesystem access. To make this a real boundary rather than
+    theatre, the stdlib escape hatches that bypass these callbacks (`os`,
+    `system`, `package`/`require`, `debug`, and the `load*`/`dofile`
+    code-loaders - reachable as `package.loaded.io.open`, `os.execute`, etc.)
+    are also dropped whenever any capability restriction is active.
+  - `restrict_network` - `network.*` calls are denied (and the same stdlib
+    escape hatches are dropped, so `os.execute`/`system.execute` cannot bypass
+    the block).
   - `allowed_modules` / `blocked_modules` - named Lua globals are dropped for
     the execution via per-execution snapshot/restore. The VM uses one shared
     LState, so dropped globals are nil'd for the bound run and restored
@@ -51,13 +58,27 @@ only, say, `max_file_operations` keeps every module and capability.
 
 Still **advisory only** (stored and warned, not enforced): `max_memory_mb`
 (gopher-lua v1.1.1 has no memory primitive). `SetPolicy` response `warnings`
-flags it, and also advises when `restrict_filesystem` is set with no `fs_allow`
-allowlist (which denies all filesystem operations).
+flags it, and also advises when `restrict_filesystem`/`enable_sandbox` is set
+with no `fs_allow` allowlist (which denies all filesystem operations).
 
-**Known limitation:** granular `restrict_filesystem` alone does not block the
-`system.execute` shell hatch - use `enable_sandbox` (which drops `system`) for
-full lockdown. The per-execution global drop is preventive, not a formal
-containment proof.
+### Threat model & limitations (SP3)
+
+The capability sandbox raises the bar substantially but is **not a formal
+containment proof**. Operators should understand its boundaries:
+
+- **Shared LState / cross-execution stash.** moonbunny runs every execution on
+  one shared Lua VM. Global drops are per-execution (snapshot/restore), so they
+  confine a script that runs *only* under a policy binding. A caller that can
+  also run **unbound** (no `policy_override`) executions on the same server can
+  pre-stash escape handles first (e.g. `_G.leak = os`) and reuse them from a
+  later sandboxed run. In other words: the sandbox confines the *bound script*,
+  not a *caller who already has full access*. For hard confinement of fully
+  untrusted code, use per-execution LStates (future work) or restart the VM
+  between unbound and bound executions.
+- **Defense-in-depth, not provable.** The sandbox drops the known dangerous
+  globals, but enumerating every Lua reacharound is whack-a-mole; treat it as
+  one layer, not the sole control, for hostile code.
+- **`max_memory_mb`** remains advisory (no gopher-lua memory primitive).
 
 Base policies are defined at build time in the packed MBXC config (via `xiaotu`)
 and loaded read-only at startup; runtime `SetPolicy` / `DeletePolicy` changes are

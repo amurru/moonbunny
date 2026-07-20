@@ -244,6 +244,57 @@ func TestEngineNetRestrictionDenies(t *testing.T) {
 	}
 }
 
+// TestEngineFSSymlinkInsideAllowlistDenied guards the symlink-resolution fix:
+// a symlink whose path is inside the allowlist but whose target is outside
+// must be denied (EvalSymlinks resolves the target before the prefix compare).
+func TestEngineFSSymlinkInsideAllowlistDenied(t *testing.T) {
+	e, err := NewEngine()
+	if err != nil {
+		t.Fatalf("NewEngine: %v", err)
+	}
+	defer e.Close()
+	e.RegisterIOModule()
+
+	dir := t.TempDir() // allowlist root
+	outside := t.TempDir()
+	secret := filepath.Join(outside, "secret.txt")
+	if err := os.WriteFile(secret, []byte("SECRET"), 0644); err != nil {
+		t.Fatalf("write secret: %v", err)
+	}
+	lnk := filepath.Join(dir, "lnk")
+	if err := os.Symlink(secret, lnk); err != nil {
+		t.Fatalf("symlink: %v", err)
+	}
+	enf := NewEnforcement(Limits{RestrictFS: true, FSAllow: []string{dir}})
+	_, err = e.Execute(WithEnforcement(context.Background(), enf),
+		fmt.Sprintf("print(io.read(%q))", lnk))
+	if err == nil {
+		t.Fatal("expected symlink pointing outside the allowlist to be denied")
+	}
+	if !enf.Breached() || !strings.Contains(enf.Reason(), "filesystem access denied") {
+		t.Fatalf("expected fs breach via symlink: breached=%v reason=%q", enf.Breached(), enf.Reason())
+	}
+}
+
+// TestEngineFSRestrictionDeniesWrite exercises the writeFile callback's check
+// (not just io.read/io.exists), guarding against a refactor that drops it.
+func TestEngineFSRestrictionDeniesWrite(t *testing.T) {
+	e, err := NewEngine()
+	if err != nil {
+		t.Fatalf("NewEngine: %v", err)
+	}
+	defer e.Close()
+	e.RegisterIOModule()
+	dir := t.TempDir()
+	outside := filepath.Join(dir, "..", "out.txt") // resolves outside the allowlist
+	enf := NewEnforcement(Limits{RestrictFS: true, FSAllow: []string{dir}})
+	_, err = e.Execute(WithEnforcement(context.Background(), enf),
+		fmt.Sprintf("io.write(%q, 'x')", outside))
+	if err == nil || !enf.Breached() {
+		t.Fatalf("expected write denial: err=%v breached=%v", err, enf.Breached())
+	}
+}
+
 func TestEngineDropGlobalsForExecution(t *testing.T) {
 	e, err := NewEngine()
 	if err != nil {

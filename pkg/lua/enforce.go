@@ -130,9 +130,11 @@ func (e *Enforcement) dropGlobals() []string {
 
 // checkFS enforces the filesystem allowlist. No-op when no Enforcement is
 // attached to the context or RestrictFS is false (default-open). When
-// RestrictFS, path (cleaned and made absolute) must equal or sit under an
-// FSAllow prefix; otherwise the execution is marked breached and a Lua error
-// is raised (which SP2's recordPolicyViolations audits as a violation).
+// RestrictFS, path (cleaned, absolutized, and symlink-resolved) must equal or
+// sit under an FSAllow prefix (also resolved); otherwise the execution is
+// marked breached and a Lua error is raised (which recordPolicyViolations
+// audits as a violation). Symlink resolution on both sides closes the
+// planted-slink-inside-the-allowlist bypass.
 func checkFS(L *lua.LState, path string) {
 	ctx := L.Context()
 	if ctx == nil {
@@ -142,17 +144,9 @@ func checkFS(L *lua.LState, path string) {
 	if e == nil || !e.limits.RestrictFS {
 		return
 	}
-	abs, err := filepath.Abs(path)
-	if err != nil {
-		abs = filepath.Clean(path)
-	}
-	abs = filepath.Clean(abs)
+	abs := resolveFSPath(path)
 	for _, prefix := range e.limits.FSAllow {
-		p, perr := filepath.Abs(prefix)
-		if perr != nil {
-			p = filepath.Clean(prefix)
-		}
-		p = filepath.Clean(p)
+		p := resolveFSPath(prefix)
 		if abs == p || strings.HasPrefix(abs, p+string(filepath.Separator)) {
 			return
 		}
@@ -160,6 +154,24 @@ func checkFS(L *lua.LState, path string) {
 	e.breached = true
 	e.reason = fmt.Sprintf("policy violation: filesystem access denied: %s", path)
 	L.RaiseError("%s", e.reason)
+}
+
+// resolveFSPath returns the cleaned, absolute, symlink-resolved form of p. If
+// the path does not yet exist (EvalSymlinks fails), it falls back to the
+// cleaned absolute form: a non-existent path cannot currently be a symlink
+// target, and the prefix compare still constrains it lexically. Both sides of
+// the allowlist compare are resolved so a symlink planted inside an allowed
+// directory cannot redirect access outside it.
+func resolveFSPath(p string) string {
+	abs, err := filepath.Abs(p)
+	if err != nil {
+		abs = filepath.Clean(p)
+	}
+	abs = filepath.Clean(abs)
+	if real, rerr := filepath.EvalSymlinks(abs); rerr == nil {
+		return filepath.Clean(real)
+	}
+	return abs
 }
 
 // checkNet enforces the network block. No-op when no Enforcement is attached

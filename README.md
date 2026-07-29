@@ -3,6 +3,8 @@
 ![Go](https://img.shields.io/badge/Go-1.25.4-blue)
 ![License](https://img.shields.io/badge/License-MIT-green)
 
+![Moonbunny](assets/logo.webp)
+
 Moonbunny is an intelligence security spearhead tool built in Go that combines
 an embedded Lua scripting engine with a gRPC API and an MCP (Model Context
 Protocol) interface. Load and run Lua scripts over gRPC, or let an AI agent
@@ -23,16 +25,16 @@ single artifact deploys to a remote host.
 
 Implemented and tested (race-clean):
 
-| Area | Implemented |
-|---|---|
-| `ScriptService` | List, Load, Unload, Reload, GetInfo, Validate, StreamScriptUpdates |
-| `ExecutionService` | Execute, ExecuteBatch, ExecuteStream (real-time), GetExecutionStatus, ListExecutions, CancelExecution, Timeout |
-| `StatusService` | GetHealth, GetVersion, GetStats, GetVMStats, GetExecutionStats |
+| Area                  | Implemented                                                                                                                                                                         |
+| --------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `ScriptService`       | List, Load, Unload, Reload, GetInfo, Validate, StreamScriptUpdates                                                                                                                  |
+| `ExecutionService`    | Execute, ExecuteBatch, ExecuteStream (real-time), GetExecutionStatus, ListExecutions, CancelExecution, Timeout                                                                      |
+| `StatusService`       | GetHealth, GetVersion, GetStats, GetVMStats, GetExecutionStats                                                                                                                      |
 | `ToolRegistryService` | ListTools, GetToolDetails, RegisterTool, UnregisterTool, UpdateTool, CallTool (named-arg Lua tools with input schema validation; registered tools also surface in MCP `tools/list`) |
-| MCP | `initialize`, `tools/list` (built-in `execute_lua` + registered tools), `tools/call` (by name or inline source, with timeout), `tools/cancel` |
-| Config | MBXC pack/unpack, JSON file persistence, dotted-key get/set |
-| xiaotu | configure, set, get, show, validate, pack, unpack |
-| Security | mTLS transport, `-gen-cert` CA + server cert generation |
+| MCP                   | `initialize`, `tools/list` (built-in `execute_lua` + registered tools), `tools/call` (by name or inline source, with timeout), `tools/cancel`                                       |
+| Config                | MBXC pack/unpack, JSON file persistence, dotted-key get/set                                                                                                                         |
+| xiaotu                | configure, set, get, show, validate, pack, unpack                                                                                                                                   |
+| Security              | mTLS transport, `-gen-cert` CA + server cert generation                                                                                                                             |
 
 Not yet implemented (defined in proto, return `Unimplemented` or are deferred):
 `PolicyService`, and all services in `proto/lua/` (VM pool, sandbox, debugger, events).
@@ -97,8 +99,8 @@ certificate signed by the CA.
 ```json
 {
   "grpc": { "port": 50051, "host": "0.0.0.0", "timeout_seconds": 30 },
-  "mcp":  { "port": 50052, "host": "0.0.0.0" },
-  "lua":  { "max_memory_mb": 512, "timeout_seconds": 300 },
+  "mcp": { "port": 50052, "host": "0.0.0.0" },
+  "lua": { "max_memory_mb": 512, "timeout_seconds": 300 },
   "auth": {
     "mtls": {
       "enabled": false,
@@ -211,17 +213,17 @@ proto/   ────────────────── generated gRPC s
 
 ### Packages
 
-| Package | Responsibility |
-|---|---|
-| `cmd/moonbunny` | Server entrypoint; config read/validate, start gRPC + MCP + logger |
-| `cmd/xiaotu` | Configuration CLI |
-| `pkg/grpc` | gRPC services over a shared Lua engine |
-| `pkg/mcp` | MCP Streamable HTTP server (`tools/list`, `tools/call`); optional mTLS |
-| `pkg/lua` | gopher-lua wrapper: output capture, streaming sink, Validate |
-| `pkg/config` | MBXC format + JSON file persistence + dotted-key access |
-| `pkg/remote` | Async UDP logger (100-entry buffer, fire-and-forget) |
-| `pkg/certs` | mTLS certificate generation |
-| `proto/` | Protobuf definitions + generated Go stubs |
+| Package         | Responsibility                                                         |
+| --------------- | ---------------------------------------------------------------------- |
+| `cmd/moonbunny` | Server entrypoint; config read/validate, start gRPC + MCP + logger     |
+| `cmd/xiaotu`    | Configuration CLI                                                      |
+| `pkg/grpc`      | gRPC services over a shared Lua engine                                 |
+| `pkg/mcp`       | MCP Streamable HTTP server (`tools/list`, `tools/call`); optional mTLS |
+| `pkg/lua`       | gopher-lua wrapper: output capture, streaming sink, Validate           |
+| `pkg/config`    | MBXC format + JSON file persistence + dotted-key access                |
+| `pkg/remote`    | Async UDP logger (100-entry buffer, fire-and-forget)                   |
+| `pkg/certs`     | mTLS certificate generation                                            |
+| `proto/`        | Protobuf definitions + generated Go stubs                              |
 
 ## Development
 
